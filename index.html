@@ -18,7 +18,8 @@
     -webkit-user-select:none;user-select:none}
   #app{display:grid;grid-template-rows:56px 1fr;height:100vh}
   header{display:flex;align-items:center;gap:14px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line)}
-  header h1{font-size:20px;margin:0;font-weight:700;letter-spacing:.3px}
+  header h1{font-size:18px;margin:0;font-weight:700;letter-spacing:.3px;white-space:nowrap}
+  header button, header select{white-space:nowrap;padding:8px 10px}
   header h1 span{color:var(--orange)}
   .pill{font-size:13px;color:var(--muted);padding:4px 10px;border:1px solid var(--line);border-radius:999px;white-space:nowrap}
   .live{display:inline-flex;align-items:center;gap:6px}
@@ -80,6 +81,7 @@
       <option value="file">Video file</option>
       <option value="sim">Simulation</option>
     </select>
+    <button id="btnVideo">Open video</button>
     <button id="btnModel">Load model</button>
     <button id="btnGear">⚙</button>
     <button id="btnStart" class="primary">Start</button>
@@ -293,6 +295,7 @@ $('fileVideo').onchange = async ev => {
   video.src = URL.createObjectURL(f); await video.play(); sourceMode = 'video'; setMsg('');
 };
 $('source').onchange = e => setSource(e.target.value);
+$('btnVideo').onclick = () => { $('source').value = 'file'; setSource('file'); };
 function setMsg(t){ $('msg').textContent = t; $('msg').style.display = t ? 'flex' : 'none'; }
 
 function frameSource(){
@@ -433,6 +436,7 @@ function markLoaded(t){ if (t.activity === 'Dumping'){ const tr = truckNear(t); 
 function decide(t, now){
   const pose = majority(t.poses);
   t.pose = pose;
+  if (pose === 'dump'){ t.activity = 'Dumping'; if (t.machine === 'truck') t.loaded = false; else markLoaded(t); return; }
   if (now - t.lastMoveT >= CFG.idleSeconds) { t.activity = 'Idle'; return; }
   if (!t.anyMoving) return;                       // short pause: keep the current activity
   if (t.machine === 'excavator'){
@@ -444,12 +448,15 @@ function decide(t, now){
     else t.activity = nearTruck(t) ? 'Dumping' : 'Loading';   // body still, bucket moving
   } else if (t.machine === 'truck'){
     if (pose === 'dump'){ t.activity = 'Dumping'; t.loaded = false; }
-    else if (t.bodyMoving) t.activity = t.loaded ? 'Travelling full' : 'Travelling empty';
+    else if (t.bodyMoving) t.activity = 'Travelling';
     else t.activity = 'Idle';                                  // e.g. standing while being loaded
   }
   if (t.machine !== 'truck') markLoaded(t);
 }
-function rateKgH(t){ const r = (CFG.fuelLph[t.machine]||{})[t.activity]; return (r||0) * CFG.co2PerLitre; }
+function rateKgH(t){
+  let a = t.activity;
+  if (t.machine === 'truck' && a === 'Travelling') a = t.loaded ? 'Travelling full' : 'Travelling empty';  // shown as "Travelling", rate by load
+  const r = (CFG.fuelLph[t.machine]||{})[a]; return (r||0) * CFG.co2PerLitre; }
 function accumulate(t, now){
   const dt = Math.min(0.5, Math.max(0, now - t.lastAcc)); t.lastAcc = now;
   if (!running) return;
