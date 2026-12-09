@@ -160,7 +160,7 @@ const CFG = {
   // Class names in the SAME ORDER as `names` in your data.yaml (Roboflow export is alphabetical).
   classes: [
     'Excavator-Dumping', 'Excavator-Excavating', 'Excavator-SwingEmpty', 'Excavator-SwingFull',
-    'Loader-Dumping', 'Loader-Loading', 'Loader-TravellingEmpty', 'Loader-TravellingFull',
+    'Loader-Dumping', 'Loader-Loading', 'Loader-Travelling Full', 'Loader-Travelling empty',   // exact names and order of the trained model
     'Truck-Dumping', 'Truck-Travelling'
   ],
   // label name -> [machine, what the frame shows]. Idle and moving/stopped are decided by the page from motion.
@@ -170,9 +170,9 @@ const CFG = {
     'Excavator-Dumping':      ['excavator', 'dump'],
     'Excavator-SwingEmpty':   ['excavator', 'empty'],
     'Loader-Loading':         ['loader', 'inpile'],
-    'Loader-TravellingFull':  ['loader', 'full'],
+    'Loader-Travelling Full': ['loader', 'full'],
     'Loader-Dumping':         ['loader', 'dump'],
-    'Loader-TravellingEmpty': ['loader', 'empty'],
+    'Loader-Travelling empty':['loader', 'empty'],
     'Truck-Travelling':       ['truck', 'body'],
     'Truck-Dumping':          ['truck', 'dump'],
   },
@@ -243,10 +243,23 @@ async function createSession(buf){
   }
   throw new Error('Could not create a model session');
 }
+async function fetchModelBuffer(url){
+  let r = await fetch(url);
+  if (r.ok) return await r.arrayBuffer();
+  const parts = [];                       // model split into url.part1, url.part2, ...
+  for (let i = 1; i < 50; i++){
+    r = await fetch(`${url}.part${i}`); if (!r.ok) break;
+    parts.push(new Uint8Array(await r.arrayBuffer()));
+  }
+  if (!parts.length) throw new Error('not found');
+  const total = parts.reduce((n,p)=>n+p.length,0), out = new Uint8Array(total); let o = 0;
+  for (const p of parts){ out.set(p,o); o += p.length; }
+  return out.buffer;
+}
 async function loadModelFromUrl(){
   try {
-    const r = await fetch(CFG.modelUrl); if (!r.ok) throw new Error('not found');
-    const buf = await r.arrayBuffer(); session = await createSession(buf);
+    $('modelStatus').textContent = 'Model: loading…';
+    const buf = await fetchModelBuffer(CFG.modelUrl); session = await createSession(buf);
     $('modelStatus').textContent = `Model: ${CFG.modelUrl} (${session._ep})`;
   } catch(e){ $('modelStatus').textContent = 'Model: not loaded'; }
 }
