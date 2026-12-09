@@ -191,9 +191,9 @@ const CFG = {
   pixelThresh: 8,       // mean grey-level change inside the box (0-255) -> something moving
   holdSeconds: 0.75,        // a new activity must last this long before it is shown
   holdDumping: 0.4,
-  holdTruckTravel: 1.0,
+  holdTruckTravel: 0.6,
   bucketOverrideSeconds: 2.5, // model sees full/empty against the cycle for this long -> follow the model
-  truckMoveThresh: 0.10,    // truck centre shift / box diagonal over 1 s -> driving
+  truckMoveThresh: 0.08,    // smoothed truck centre shift / box diagonal over 1 s -> driving
   truckMoveThreshBusy: 0.30,// same, while a bucket/loader overlaps the truck (box jumps when it is hidden)
 
   // Fuel rates, litres per hour, from EcoSight_AI_Fuel_CO2_Rates_v2.xlsx (sheet Fuel_CO2_rates).
@@ -417,7 +417,7 @@ function newTrack(d, now){
 function feed(t, d, now){
   t.box = d; t.lastSeen = now;
   t.poses.push(d.pose); if (t.poses.length > 8) t.poses.shift();
-  t.hist.push({t: now, x1:d.x1, y1:d.y1, x2:d.x2, y2:d.y2}); while (t.hist.length && now - t.hist[0].t > 2) t.hist.shift();
+  t.hist.push({t: now, x1:d.x1, y1:d.y1, x2:d.x2, y2:d.y2}); while (t.hist.length && now - t.hist[0].t > 3) t.hist.shift();
   t.crops.push({t: now, g: grabCrop(d)}); while (t.crops.length && now - t.crops[0].t > 2) t.crops.shift();
 }
 function majority(a){ const c={}; let b=a[a.length-1], m=0; for (const x of a){ c[x]=(c[x]||0)+1; if (c[x]>m){m=c[x];b=x;} } return b; }
@@ -467,10 +467,21 @@ function otherMachineOn(t, now){        // another machine overlapping this box 
   const b=t.box, ex=(b.x2-b.x1)*0.1, ey=(b.y2-b.y1)*0.1, big={x1:b.x1-ex,y1:b.y1-ey,x2:b.x2+ex,y2:b.y2+ey};
   return alive().some(o => o !== t && now - o.lastSeen < 0.6 && iou(big, o.box) > 0.02);
 }
-function truckMoving(t, now){             // real driving: clear shift over ~1 s, stricter when something overlaps the truck
-  const old = atAgo(t.hist, now, 1.0); if (!old) return false;
-  const b = t.box, shift = Math.hypot((b.x1+b.x2-old.x1-old.x2)/2, (b.y1+b.y2-old.y1-old.y2)/2) / diag(b);
-  return shift > (otherMachineOn(t, now) ? CFG.truckMoveThreshBusy : CFG.truckMoveThresh);
+// Truck driving = its smoothed centre keeps moving. A median over ~0.6 s removes one-frame box jumps
+// (e.g. when a bucket passes over the truck), so loading never looks like driving, but real driving
+// forward or backward always does.
+function smoothCentre(t, at){
+  const pts = t.hist.filter(h => h.t <= at && h.t > at - 1.2);
+  if (pts.length < 2) return null;
+  // median of 3+ boxes (one bad box can't win); with only 2 boxes, their average
+  const med = a => { const s = a.slice().sort((x,y)=>x-y); return s.length === 2 ? (s[0]+s[1])/2 : s[Math.floor(s.length/2)]; };
+  return [med(pts.map(h => (h.x1+h.x2)/2)), med(pts.map(h => (h.y1+h.y2)/2))];
+}
+function truckMoving(t, now){
+  const c1 = smoothCentre(t, now), c0 = smoothCentre(t, now - 1.0);
+  if (!c1 || !c0) return false;
+  t.truckShift = Math.hypot(c1[0]-c0[0], c1[1]-c0[1]) / diag(t.box);
+  return t.truckShift > CFG.truckMoveThresh;
 }
 // Bucket state follows the cycle (full after digging/loading, empty after dumping).
 // If the model keeps seeing the other state for a while (a missed dig, for example), trust the model.
@@ -504,7 +515,18 @@ function decide(t, now){
   const pose = majority(t.poses.slice(-5));
   t.pose = pose;
   let cand;
-  if (pose === 'dump') cand = 'Dumping';                                   // dumping never turns into Idle
+  if (t.machine === 'truck'){
+    // Truck: Dumping when the bed is up; Travelling whenever it drives (forward or backward);
+    // Idle only after it has not driven for idleSeconds (sand falling in while loading does not count).
+    const moving = truckMoving(t, now);
+    if (moving) t.truckLastMove = now;
+    if (pose === 'dump') cand = 'Dumping';
+    else if (moving) cand = 'Travelling';
+    else if (now - (t.truckLastMove ?? -1e9) >= CFG.idleSeconds) cand = 'Idle';
+    else cand = t.activity === 'Dumping' ? 'Idle' : (t.activity || 'Idle');
+    t.dbg = `shift ${(t.truckShift||0).toFixed(3)}`;
+  }
+  else if (pose === 'dump') cand = 'Dumping';                              // dumping never turns into Idle
   else if (now - t.lastMoveT >= CFG.idleSeconds) cand = 'Idle';
   else if (!t.anyMoving && t.activity && t.machine !== 'truck') cand = t.activity;   // short pause: keep activity
   else cand = candidate(t, now, pose);
