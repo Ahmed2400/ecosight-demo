@@ -179,6 +179,10 @@ const CFG = {
     'Truck-Dumping':          ['truck', 'dump'],
   },
 
+  // Demo has exactly one machine of each type: keep ONE fixed ID per type, even after it is hidden
+  onePerType: true,
+  fixedIds: { excavator: 1, loader: 2, truck: 3 },   // EQ01 excavator, EQ02 loader, EQ03 truck
+
   // Activity rules
   idleSeconds: 2.0,     // nothing moves for this long -> Idle
   motionWindow: 0.5,    // seconds compared for motion
@@ -363,7 +367,26 @@ function resetTracks(){ tracks = []; nextId = 1; }
 const diag = b => Math.hypot(b.x2-b.x1, b.y2-b.y1);
 const alive = () => tracks.filter(t => t.alive);
 
+function updateTracksOnePerType(dets, now){
+  const best = {};                                   // highest-confidence box per machine type
+  for (const d of dets) if (!best[d.machine] || d.score > best[d.machine].score) best[d.machine] = d;
+  for (const [m, d] of Object.entries(best)){
+    let t = tracks.find(x => x.machine === m);
+    if (!t){
+      t = {id: CFG.fixedIds[m] || nextId++, machine: m, alive: true, box: d, lastSeen: now, poses: [], hist: [], crops: [],
+           lastMoveT: -1e9, activity: 'Idle', co2: 0, actTime: {}, segs: [], lastAcc: now, dbg: ''};
+      tracks.push(t);
+    } else if (now - t.lastSeen > 1.0){             // back after being hidden: same ID, fresh motion history
+      t.hist = []; t.crops = []; t.lastAcc = now; t.alive = true; closeSeg(t);
+    }
+    t.alive = true; feed(t, d, now);
+  }
+  for (const t of tracks){ if (t.alive && now - t.lastSeen > 2.0){ t.alive = false; closeSeg(t); } }
+  for (const t of alive()) if (t.lastSeen === now) { measureMotion(t, now); decide(t, now); accumulate(t, now); }
+}
+
 function updateTracks(dets, now, W, H){
+  if (CFG.onePerType) return updateTracksOnePerType(dets, now);
   const live = alive(), used = new Set();
   // greedy match, same machine type only
   const pairs = [];
@@ -579,7 +602,7 @@ function drawView(src){
 function fmtKg(k){ return k < 1 ? `${Math.round(k*1000)} g` : `${k.toFixed(2)} kg`; }
 function drawTimeline(){
   const W = tl.width, H = tl.height; tctx.fillStyle = '#12233a'; tctx.fillRect(0,0,W,H);
-  const rows = tracks.filter(t => t.segs.length).slice(-4); if (!rows.length){
+  const rows = tracks.filter(t => t.segs.length).sort((a,b)=>a.id-b.id).slice(0,4); if (!rows.length){
     tctx.fillStyle = '#8fa3bb'; tctx.font = `${Math.round(H/7)}px -apple-system, sans-serif`;
     tctx.fillText('Activity timelines appear here when a session runs.', 16, H/2); return; }
   const span = Math.max(30, sessElapsed), lw = W*0.12, rh = (H-16)/rows.length;
@@ -624,7 +647,7 @@ function stopSession(){
   showSummary();
 }
 function showSummary(){
-  const rows = tracks.filter(t => Object.values(t.actTime).reduce((a,b)=>a+b,0) >= 1.0);   // hide flickers shorter than 1 s
+  const rows = tracks.filter(t => Object.values(t.actTime).reduce((a,b)=>a+b,0) >= 1.0).sort((a,b)=>a.id-b.id);   // hide flickers shorter than 1 s
   const tot = rows.reduce((s,t)=>s+t.co2,0);
   $('sumTotal').textContent = tot.toFixed(2);
   $('sumMeta').textContent = `Session length ${Math.round(sessElapsed)} s · ${rows.length} machine(s) · real-machine equivalent`;
