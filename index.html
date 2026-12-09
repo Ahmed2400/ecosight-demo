@@ -155,7 +155,7 @@ const PRESETS = {
 
 const CFG = {
   modelUrl: 'best.onnx',        // ONNX file placed next to this page
-  inputSize: 640,               // must match imgsz used in model.export(...)
+  inputSize: 480,               // must match imgsz used in model.export(...) - model exported at 480 px
   confThreshold: 0.40,
   nmsIou: 0.6,
 
@@ -189,10 +189,11 @@ const CFG = {
   bodyMoveThresh: 0.05, // bottom-centre shift / box diagonal over the window -> machine is driving
   shapeThresh: 0.08,    // relative change of box width+height+top -> arm/bucket moving
   pixelThresh: 8,       // mean grey-level change inside the box (0-255) -> something moving
-  holdSeconds: 0.75,        // a new activity must last this long before it is shown
+  holdSeconds: 0.5,         // a new activity must last this long before it is shown
   holdDumping: 0.4,
-  holdTruckTravel: 0.6,
-  bucketOverrideSeconds: 2.5, // model sees full/empty against the cycle for this long -> follow the model
+  holdTruckTravel: 0.2,
+  truckIdleSeconds: 0.7,    // truck shows Idle this soon after it stops driving
+  bucketOverrideSeconds: 1.5, // model sees full/empty against the cycle for this long -> follow the model
   truckMoveThresh: 0.08,    // smoothed truck centre shift / box diagonal over 1 s -> driving
   truckMoveThreshBusy: 0.30,// same, while a bucket/loader overlaps the truck (box jumps when it is hidden)
 
@@ -512,7 +513,7 @@ function candidate(t, now, pose){
   return 'Idle';
 }
 function decide(t, now){
-  const pose = majority(t.poses.slice(-5));
+  const pose = majority(t.poses.slice(-3));
   t.pose = pose;
   let cand;
   if (t.machine === 'truck'){
@@ -522,7 +523,7 @@ function decide(t, now){
     if (moving) t.truckLastMove = now;
     if (pose === 'dump') cand = 'Dumping';
     else if (moving) cand = 'Travelling';
-    else if (now - (t.truckLastMove ?? -1e9) >= CFG.idleSeconds) cand = 'Idle';
+    else if (now - (t.truckLastMove ?? -1e9) >= CFG.truckIdleSeconds) cand = 'Idle';
     else cand = t.activity === 'Dumping' ? 'Idle' : (t.activity || 'Idle');
     t.dbg = `shift ${(t.truckShift||0).toFixed(3)}`;
   }
