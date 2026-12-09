@@ -189,6 +189,12 @@ const CFG = {
   bodyMoveThresh: 0.05, // bottom-centre shift / box diagonal over the window -> machine is driving
   shapeThresh: 0.08,    // relative change of box width+height+top -> arm/bucket moving
   pixelThresh: 8,       // mean grey-level change inside the box (0-255) -> something moving
+  holdSeconds: 0.75,        // a new activity must last this long before it is shown
+  holdDumping: 0.4,
+  holdTruckTravel: 1.0,
+  bucketOverrideSeconds: 2.5, // model sees full/empty against the cycle for this long -> follow the model
+  truckMoveThresh: 0.10,    // truck centre shift / box diagonal over 1 s -> driving
+  truckMoveThreshBusy: 0.30,// same, while a bucket/loader overlaps the truck (box jumps when it is hidden)
 
   // Fuel rates, litres per hour, from EcoSight_AI_Fuel_CO2_Rates_v2.xlsx (sheet Fuel_CO2_rates).
   // Working rates: Caterpillar Performance Handbook band midpoints. Idle: Mode-1 PEMS rate x engine power (Lewis et al.).
@@ -429,7 +435,7 @@ function atAgo(arr, now, sec){ // newest entry at least `sec` old
 }
 function measureMotion(t, now){
   const b = t.box, old = atAgo(t.hist, now, CFG.motionWindow), oc = atAgo(t.crops, now, CFG.motionWindow*0.8);
-  t.bodyMoving = false; t.armMoving = false;
+  t.bodyMoving = false; t.armMoving = false; t.shapeMoving = false;
   let body=0, shape=0, pix=0;
   if (old){
     const D = diag(b);
@@ -438,6 +444,7 @@ function measureMotion(t, now){
     shape = Math.abs(w-ow)/w + Math.abs(h-oh)/h + Math.abs(b.y1-old.y1)/h;
     t.bodyMoving = body > CFG.bodyMoveThresh;
     t.armMoving = shape > CFG.shapeThresh;
+    t.shapeMoving = t.armMoving;
   }
   if (oc){
     const g = t.crops[t.crops.length-1].g; let s=0; for (let i=0;i<256;i++) s += Math.abs(g[i]-oc.g[i]); pix = s/256;
@@ -456,25 +463,62 @@ function truckNear(t){
 const nearTruck = t => !!truckNear(t);
 // A truck becomes "full" when an excavator or loader dumps into it, and "empty" after it dumps.
 function markLoaded(t){ if (t.activity === 'Dumping'){ const tr = truckNear(t); if (tr) tr.loaded = true; } }
-function decide(t, now){
-  const pose = majority(t.poses);
-  t.pose = pose;
-  if (pose === 'dump'){ t.activity = 'Dumping'; if (t.machine === 'truck') t.loaded = false; else markLoaded(t); return; }
-  if (now - t.lastMoveT >= CFG.idleSeconds) { t.activity = 'Idle'; return; }
-  if (!t.anyMoving) return;                       // short pause: keep the current activity
+function otherMachineOn(t, now){        // another machine overlapping this box (e.g. bucket over the truck)
+  const b=t.box, ex=(b.x2-b.x1)*0.1, ey=(b.y2-b.y1)*0.1, big={x1:b.x1-ex,y1:b.y1-ey,x2:b.x2+ex,y2:b.y2+ey};
+  return alive().some(o => o !== t && now - o.lastSeen < 0.6 && iou(big, o.box) > 0.02);
+}
+function truckMoving(t, now){             // real driving: clear shift over ~1 s, stricter when something overlaps the truck
+  const old = atAgo(t.hist, now, 1.0); if (!old) return false;
+  const b = t.box, shift = Math.hypot((b.x1+b.x2-old.x1-old.x2)/2, (b.y1+b.y2-old.y1-old.y2)/2) / diag(b);
+  return shift > (otherMachineOn(t, now) ? CFG.truckMoveThreshBusy : CFG.truckMoveThresh);
+}
+// Bucket state follows the cycle (full after digging/loading, empty after dumping).
+// If the model keeps seeing the other state for a while (a missed dig, for example), trust the model.
+function bucketFull(t, now, pose){
+  const seen = pose === 'full' ? true : pose === 'empty' ? false : null;
+  if (t.bucketFull === undefined) return seen === null ? false : seen;
+  if (seen === null || seen === t.bucketFull){ t.bucketDisagreeSince = null; return t.bucketFull; }
+  if (t.bucketDisagreeSince == null) t.bucketDisagreeSince = now;
+  if (now - t.bucketDisagreeSince >= CFG.bucketOverrideSeconds){ t.bucketFull = seen; t.bucketDisagreeSince = null; }
+  return t.bucketFull;
+}
+// Candidate activity from what the model sees + motion + the logic of the work cycle
+function candidate(t, now, pose){
   if (t.machine === 'excavator'){
-    t.activity = {dig:'Excavating', full:'Swing full', empty:'Swing empty', dump:'Dumping'}[pose] || t.activity;
-  } else if (t.machine === 'loader'){
-    if (pose === 'inpile') t.activity = 'Loading';
-    else if (pose === 'dump') t.activity = 'Dumping';
-    else if (t.bodyMoving) t.activity = pose === 'full' ? 'Travelling full' : 'Travelling empty';
-    else t.activity = nearTruck(t) ? 'Dumping' : 'Loading';   // body still, bucket moving
-  } else if (t.machine === 'truck'){
-    if (pose === 'dump'){ t.activity = 'Dumping'; t.loaded = false; }
-    else if (t.bodyMoving) t.activity = 'Travelling';
-    else t.activity = 'Idle';                                  // e.g. standing while being loaded
+    if (pose === 'dump') return 'Dumping';
+    if (pose === 'dig')  return 'Excavating';
+    return bucketFull(t, now, pose) ? 'Swing full' : 'Swing empty';
   }
-  if (t.machine !== 'truck') markLoaded(t);
+  if (t.machine === 'loader'){
+    if (pose === 'dump')   return 'Dumping';
+    if (pose === 'inpile') return 'Loading';
+    if (t.bodyMoving) return bucketFull(t, now, pose) ? 'Travelling full' : 'Travelling empty';
+    return nearTruck(t) ? 'Dumping' : 'Loading';       // standing, only the bucket moves
+  }
+  // truck
+  if (pose === 'dump') return 'Dumping';
+  if (truckMoving(t, now)) return 'Travelling';
+  return 'Idle';
+}
+function decide(t, now){
+  const pose = majority(t.poses.slice(-5));
+  t.pose = pose;
+  let cand;
+  if (pose === 'dump') cand = 'Dumping';                                   // dumping never turns into Idle
+  else if (now - t.lastMoveT >= CFG.idleSeconds) cand = 'Idle';
+  else if (!t.anyMoving && t.activity && t.machine !== 'truck') cand = t.activity;   // short pause: keep activity
+  else cand = candidate(t, now, pose);
+
+  // Hold: a new activity must stay for a moment before it is shown (no flicker between activities)
+  const hold = cand === 'Idle' ? 0 : cand === 'Dumping' ? CFG.holdDumping : (t.machine === 'truck' && cand === 'Travelling') ? CFG.holdTruckTravel : CFG.holdSeconds;
+  if (cand !== t.activity){
+    if (t.cand !== cand){ t.cand = cand; t.candSince = now; }
+    if (now - t.candSince >= hold) t.activity = cand;
+  } else t.cand = null;
+
+  // Cycle memory: bucket full after digging/loading, empty after dumping; truck full after being dumped into
+  if (t.activity === 'Excavating' || t.activity === 'Loading') t.bucketFull = true;
+  if (t.activity === 'Dumping'){ t.bucketFull = false; if (t.machine === 'truck') t.loaded = false; else markLoaded(t); }
 }
 function rateKgH(t){
   let a = t.activity;
