@@ -257,11 +257,12 @@ async function createSession(buf){
   throw new Error('Could not create a model session');
 }
 async function fetchModelBuffer(url){
-  let r = await fetch(url);
+  const opt = {cache: 'no-cache'};        // always check for a newer model, never mix old and new parts
+  let r = await fetch(url, opt);
   if (r.ok) return await r.arrayBuffer();
   const parts = [];                       // model split into url.part1, url.part2, ...
   for (let i = 1; i < 50; i++){
-    r = await fetch(`${url}.part${i}`); if (!r.ok) break;
+    r = await fetch(`${url}.part${i}`, opt); if (!r.ok) break;
     parts.push(new Uint8Array(await r.arrayBuffer()));
   }
   if (!parts.length) throw new Error('not found');
