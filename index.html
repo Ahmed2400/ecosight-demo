@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>EcoSight-AI · Live Demo (v9)</title>
-<!-- Version 9, 11 Dec 2026: loader work cycle, 3 s Idle for excavator and loader, shake-proof motion. Version 8 is kept as index_v8.html -->
+<title>EcoSight-AI · Live Demo (v10)</title>
+<!-- Version 10, 11 Dec 2026: loader shows Travelling empty as soon as it leaves the truck. Version 9 is kept as index_v9.html.
+     Version 9, 11 Dec 2026: loader work cycle, 3 s Idle for excavator and loader, shake-proof motion. Version 8 is kept as index_v8.html -->
 <!-- ONNX Runtime Web (WebGPU + WASM). For fully offline use, download the dist folder and point these paths to it. -->
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
 <style>
@@ -194,7 +195,9 @@ const CFG = {
   pixFrac: 0.06,        // share of changed pixels inside the box -> arm/bucket moving (camera shake is removed first)
   poseWindow: 1.0,      // loader: model poses are voted over this many seconds
   minTravelShow: 0.8,   // loader: Travelling full/empty stays at least this long before the next step
-  holdBack: 1.0,        // loader: going one step back in the cycle (another bite of the pile, a second dump) needs this long
+  holdBack: 1.0,
+  leaveTruckThresh: 0.06,  // loader: rear wheels move this much (share of box size, over 0.5 s) away from the truck -> Travelling empty
+  holdLeaveTruck: 0.15,    // loader: Dumping -> Travelling empty shows this fast        // loader: going one step back in the cycle (another bite of the pile, a second dump) needs this long
   holdSeconds: 0.5,         // a new activity must last this long before it is shown
   holdDumping: 0.4,
   holdTruckTravel: 0.2,
@@ -576,7 +579,31 @@ function loaderEvidence(t, now){
   }
   return k;
 }
+// Loader leaving the truck: distance from the truck centre to the loader's rear bottom corner grows.
+// The rear wheels are used because the bucket side changes while the bucket tips.
+function leavingTruck(t, now){
+  const tr = alive().find(o => o.machine === 'truck' && now - o.lastSeen < 1.0); if (!tr) return false;
+  const oi = t.hist.lastIndexOf(atAgo(t.hist, now, CFG.motionWindow)); if (oi < 0) return false;
+  const tc = [(tr.box.x1+tr.box.x2)/2, (tr.box.y1+tr.box.y2)/2];
+  const rear = arr => { const med = a => { const q = a.slice().sort((p,r)=>p-r); return q[Math.floor(q.length/2)]; };
+    const b = {x1: med(arr.map(h=>h.x1)), x2: med(arr.map(h=>h.x2)), y2: med(arr.map(h=>h.y2))};
+    return Math.max(Math.hypot(b.x1-tc[0], b.y2-tc[1]), Math.hypot(b.x2-tc[0], b.y2-tc[1])); };
+  const grow = (rear(t.hist.slice(-3)) - rear(t.hist.slice(Math.max(0,oi-1), oi+2))) / diag(t.box);
+  t.leaveVal = grow;
+  return grow > CFG.leaveTruckThresh;
+}
 function loaderNext(t, now){
+  // Dumping is over as soon as the loader moves away from the truck (unless the model still sees a full bucket),
+  // or the model sees an empty bucket (2 of the last 3 frames)
+  if (t.activity === 'Dumping'){
+    const last = t.poseHist.slice(-3).map(p => p.pose);
+    const empties = last.filter(p => p === 'empty').length;
+    // Bucket still full or still tipped (2 of the last 3 frames): only repositioning or camera shake, not done dumping
+    const busy = last.filter(p => p === 'full').length >= 2 || last.filter(p => p === 'dump').length >= 2;
+    const lv = !busy && leavingTruck(t, now), mv = !busy && t.bodyMoving;
+    if (lv || empties >= 2 || mv){ t.why = `leave ${lv} ${(t.leaveVal||0).toFixed(3)} empties ${empties} move ${mv} poses ${last.join(',')}`;
+      return {act: 'Travelling empty', hold: CFG.holdLeaveTruck}; }
+  }
   const ev = loaderEvidence(t, now);
   const cur = t.activity === 'Idle' ? t.lastWork : t.activity;
   if (!ev) return {act: t.activity === 'Idle' && cur ? cur : t.activity, hold: CFG.holdSeconds};
@@ -634,7 +661,7 @@ function decide(t, now){
 // Activity changes, kept for checking a recorded run (open the browser console and type: ecoLog)
 const ecoLog = []; window.ecoLog = ecoLog;
 function logAct(t){
-  ecoLog.push({t: +(video.currentTime || 0).toFixed(2), id: t.id, m: t.machine, a: t.activity});
+  ecoLog.push({t: +(video.currentTime || 0).toFixed(2), id: t.id, m: t.machine, a: t.activity, why: t.why}); t.why = '';
   if (ecoLog.length > 5000) ecoLog.shift();
 }
 function rateKgH(t){
