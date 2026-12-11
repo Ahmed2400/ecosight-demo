@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>EcoSight-AI · Live Demo (v10)</title>
-<!-- Version 10, 11 Dec 2026: loader shows Travelling empty as soon as it leaves the truck. Version 9 is kept as index_v9.html.
+<title>EcoSight-AI · Live Demo (v11)</title>
+<!-- Version 11, 11 Dec 2026: truck stays Travelling/Dumping (no Idle flicker), Idle after 2.3 s, seek bar for video files. Version 10 is kept as index_v10.html.
+     Version 10, 11 Dec 2026: loader shows Travelling empty as soon as it leaves the truck. Version 9 is kept as index_v9.html.
      Version 9, 11 Dec 2026: loader work cycle, 3 s Idle for excavator and loader, shake-proof motion. Version 8 is kept as index_v8.html -->
 <!-- ONNX Runtime Web (WebGPU + WASM). For fully offline use, download the dist folder and point these paths to it. -->
 <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
@@ -34,7 +35,12 @@
   button.primary{background:var(--orange);border-color:var(--orange);color:#111;font-weight:700;min-width:120px}
   button.primary.stop{background:var(--red);border-color:var(--red);color:#fff}
   main{display:grid;grid-template-columns:1fr 340px;min-height:0}
-  #left{display:grid;grid-template-rows:1fr auto;min-height:0;padding:12px;gap:10px}
+  #left{display:grid;grid-template-rows:1fr auto auto;min-height:0;padding:12px;gap:10px}
+  #seek{display:none;align-items:center;gap:12px;padding:6px 12px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+  #seek.on{display:flex}
+  #seek button{padding:6px 12px;min-width:48px}
+  #seekBar{flex:1;accent-color:var(--orange);height:22px;cursor:pointer}
+  #seekTime{font-size:14px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
   #stage{position:relative;background:#000;border-radius:12px;overflow:hidden;min-height:0}
   #view{width:100%;height:100%;display:block}
   #msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
@@ -91,6 +97,9 @@
   <main>
     <div id="left">
       <div id="stage"><canvas id="view"></canvas><div id="msg">Choose a source to begin.</div></div>
+      <div id="seek"><button id="btnPlay" title="Play / pause">❚❚</button>
+        <input type="range" id="seekBar" min="0" max="1000" step="1" value="0">
+        <span id="seekTime">0:00 / 0:00</span></div>
       <canvas id="timeline"></canvas>
     </div>
     <aside>
@@ -187,7 +196,7 @@ const CFG = {
   fixedIds: { excavator: 1, loader: 2, truck: 3 },   // EQ01 excavator, EQ02 loader, EQ03 truck
 
   // Activity rules
-  idleSeconds: 3.0,     // excavator/loader: machine and bucket still for this long -> Idle (also from Dumping)
+  idleSeconds: 2.3,     // excavator/loader: machine and bucket still for this long -> Idle (also from Dumping)
   motionWindow: 0.5,    // seconds compared for motion
   bodyMoveThresh: 0.05, // bottom-centre shift / box diagonal over the window -> machine is driving
   shapeThresh: 0.08,    // relative change of box width+height+top -> arm/bucket moving
@@ -201,10 +210,12 @@ const CFG = {
   holdSeconds: 0.5,         // a new activity must last this long before it is shown
   holdDumping: 0.4,
   holdTruckTravel: 0.2,
-  truckIdleSeconds: 0.7,    // truck shows Idle this soon after it stops driving
+  truckIdleSeconds: 2.0,    // truck shows Idle only after it has not moved for this long
+  truckAfterDump: 1.0,      // truck keeps Dumping this long after the bed is seen down (bed lowering), unless it drives off
+  truckEdgeThresh: 0.06,    // truck side/bottom edges shift this much (share of box size, over 0.5 s) -> moving (slow drive, turning)
   bucketOverrideSeconds: 1.5, // model sees full/empty against the cycle for this long -> follow the model
-  truckMoveThresh: 0.08,    // smoothed truck centre shift / box diagonal over 1 s -> driving
-  truckMoveThreshBusy: 0.30,// same, while a bucket/loader overlaps the truck (box jumps when it is hidden)
+  truckMoveThresh: 0.055,   // smoothed truck centre shift / box diagonal over 1 s -> driving (v10: 0.08)
+  truckMoveThreshBusy: 0.12,// same, while the truck is being loaded and 2 s after (box jumps with sand and buckets)
 
   // Fuel rates, litres per hour, from EcoSight_AI_Fuel_CO2_Rates_v2.xlsx (sheet Fuel_CO2_rates).
   // Working rates: Caterpillar Performance Handbook band midpoints. Idle: Mode-1 PEMS rate x engine power (Lewis et al.).
@@ -299,7 +310,7 @@ $('fileModel').onchange = async ev => {
    ===================================================================== */
 async function setSource(mode){
   stopSim(); if (video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject = null; }
-  video.pause(); sourceMode = 'none'; resetTracks();
+  video.pause(); sourceMode = 'none'; resetTracks(); $('seek').classList.remove('on');
   if (mode === 'camera'){
     try {
       const st = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}, audio:false});
@@ -314,7 +325,26 @@ async function setSource(mode){
 $('fileVideo').onchange = async ev => {
   const f = ev.target.files[0]; if (!f) return;
   video.src = URL.createObjectURL(f); await video.play(); sourceMode = 'video'; setMsg('');
+  $('seek').classList.add('on');
 };
+/* Seek bar (video files only): jump to any moment; motion history is cleared so the jump is not seen as movement */
+let seekDrag = false;
+const fmtT = x => { x = Math.max(0, x||0); return `${Math.floor(x/60)}:${String(Math.floor(x%60)).padStart(2,'0')}`; };
+function afterJump(){
+  frames = []; const now = performance.now()/1000;
+  for (const t of tracks){ t.hist = []; t.poseHist = []; t.lastAcc = now; t.cand = null; }
+}
+$('seekBar').oninput = () => { seekDrag = true; if (video.duration) video.currentTime = $('seekBar').value/1000 * video.duration; afterJump(); updateSeek(); };
+$('seekBar').onchange = () => { seekDrag = false; afterJump(); };
+video.addEventListener('seeked', afterJump);
+$('btnPlay').onclick = () => { if (video.paused) video.play(); else video.pause(); };
+function updateSeek(){
+  if (!$('seek').classList.contains('on')) return;
+  const d = video.duration || 0;
+  if (!seekDrag && d) $('seekBar').value = Math.round(1000 * video.currentTime / d);
+  $('seekTime').textContent = `${fmtT(video.currentTime)} / ${fmtT(d)}`;
+  $('btnPlay').textContent = video.paused ? '▶' : '❚❚';
+}
 $('source').onchange = e => setSource(e.target.value);
 $('btnVideo').onclick = () => { $('source').value = 'file'; setSource('file'); };
 function setMsg(t){ $('msg').textContent = t; $('msg').style.display = t ? 'flex' : 'none'; }
@@ -496,7 +526,10 @@ function measureMotion(t, now){
     t.shapeMoving = shape > CFG.shapeThresh;
   }
   const pix = boxChange(b);
-  t.armMoving = pix > CFG.pixFrac;
+  // A truck driving or dumping in front of this machine changes its pixels too: don't count that as the arm moving
+  const truckPassing = t.machine !== 'truck' && alive().some(o => o.machine === 'truck' && now - o.lastSeen < 0.6
+    && (o.activity === 'Travelling' || o.activity === 'Dumping') && iou(b, o.box) > 0.05);
+  t.armMoving = pix > CFG.pixFrac && !truckPassing;
   t.anyMoving = t.bodyMoving || t.armMoving;        // box size jitter alone does not count as moving
   if (t.anyMoving) t.lastMoveT = now;
   t.pix = pix;
@@ -529,7 +562,26 @@ function truckMoving(t, now){
   const c1 = smoothCentre(t, now), c0 = smoothCentre(t, now - 1.0);
   if (!c1 || !c0) return false;
   t.truckShift = Math.hypot(c1[0]-c0[0], c1[1]-c0[1]) / diag(t.box);
-  return t.truckShift > CFG.truckMoveThresh;
+  t.truckEdge = 0;
+  // Being loaded (a machine dumping into it now or in the last 2 s): sand and buckets make the box jump,
+  // so only a clear drive counts and the edge test is off.
+  // (also a full bucket arriving at the truck: excavator Swing full, loader Travelling full)
+  if (alive().some(o => o !== t && ['Dumping', 'Swing full', 'Travelling full'].includes(o.activity) && truckNear(o) === t)) t.lastLoadT = now;
+  const loading = now - (t.lastLoadT ?? -1e9) < 2.0;
+  if (loading){ t.edgeRun = 0; return t.truckShift > CFG.truckMoveThreshBusy; }
+  if (t.truckShift > CFG.truckMoveThresh) return true;
+  // Slow driving or turning: the left, right or bottom edge moves (the top edge is skipped: the bed changes it).
+  // Not used while another machine overlaps the truck, because a bucket over the truck changes the box too.
+  if (otherMachineOn(t, now)){ t.edgeRun = 0; return false; }
+  const oi = t.hist.lastIndexOf(atAgo(t.hist, now, CFG.motionWindow)); if (oi < 0) return false;
+  const med = a => { const q = a.slice().sort((p,r)=>p-r); return q[Math.floor(q.length/2)]; };
+  const A = t.hist.slice(-3), B = t.hist.slice(Math.max(0, oi-1), oi+2);
+  const kx = curW / work.width, ky = curH / work.height;          // remove camera shake
+  const dx1 = med(A.map(h=>h.x1)) - med(B.map(h=>h.x1)) - cam.dx*kx, dx2 = med(A.map(h=>h.x2)) - med(B.map(h=>h.x2)) - cam.dx*kx;
+  const dy2 = med(A.map(h=>h.y2)) - med(B.map(h=>h.y2)) - cam.dy*ky;
+  t.truckEdge = Math.max(Math.abs(dx1), Math.abs(dx2), Math.abs(dy2)) / diag(t.box);
+  t.edgeRun = t.truckEdge > CFG.truckEdgeThresh ? (t.edgeRun||0) + 1 : 0;    // must hold for 2 frames in a row (one box jump is not driving)
+  return t.edgeRun >= 2;
 }
 // Bucket state follows the cycle (full after digging/loading, empty after dumping).
 // If the model keeps seeing the other state for a while (a missed dig, for example), trust the model.
@@ -631,11 +683,15 @@ function decide(t, now){
     // Idle only after it has not driven for idleSeconds (sand falling in while loading does not count).
     const moving = truckMoving(t, now);
     if (moving) t.truckLastMove = now;
+    if (pose === 'dump') t.truckLastDump = now;
+    const sinceDump = now - (t.truckLastDump ?? -1e9);
     if (pose === 'dump') cand = 'Dumping';
+    else if (t.activity === 'Dumping' && sinceDump < CFG.truckAfterDump && !(moving && t.truckShift > CFG.truckMoveThresh))
+      cand = 'Dumping';                                                  // bed still coming down
     else if (moving) cand = 'Travelling';
-    else if (now - (t.truckLastMove ?? -1e9) >= CFG.truckIdleSeconds) cand = 'Idle';
-    else cand = t.activity === 'Dumping' ? 'Idle' : (t.activity || 'Idle');
-    t.dbg = `shift ${(t.truckShift||0).toFixed(3)}`;
+    else if (now - Math.max(t.truckLastMove ?? -1e9, t.truckLastDump ?? -1e9) >= CFG.truckIdleSeconds) cand = 'Idle';
+    else cand = t.activity || 'Idle';                                    // short stop: keep what it was doing
+    t.dbg = `shift ${(t.truckShift||0).toFixed(3)} edge ${(t.truckEdge||0).toFixed(3)}`;
   }
   // Excavator and loader: Idle when machine and bucket have been still for idleSeconds (any activity, Dumping too)
   else if (now - t.lastMoveT >= CFG.idleSeconds) cand = 'Idle';
@@ -732,10 +788,11 @@ function box(body, bx, by, machine, pose){
 let curW = 1280, curH = 720;
 async function tick(){
   requestAnimationFrame(tick);
+  updateSeek();
   const src = frameSource(); sizeCanvases();
   if (!src){ drawTimeline(); return; }
   if (sourceMode === 'sim'){ if (!busy){ busy = true; const d = simStep(); await process(d, src); busy = false; } }
-  else if (!busy && video.readyState >= 2){       // skip frames the camera has not delivered yet (avoids black frames)
+  else if (!busy && video.readyState >= 2 && !video.seeking && !video.paused){       // skip frames the camera has not delivered yet (avoids black frames)
     busy = true;
     try {
       let dets = [];

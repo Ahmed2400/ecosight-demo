@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>EcoSight-AI · Live Demo (v10)</title>
+<!-- Version 10, 11 Dec 2026: loader shows Travelling empty as soon as it leaves the truck. Version 9 is kept as index_v9.html.
+     Version 9, 11 Dec 2026: loader work cycle, 3 s Idle for excavator and loader, shake-proof motion. Version 8 is kept as index_v8.html -->
+<!-- ONNX Runtime Web (WebGPU + WASM). For fully offline use, download the dist folder and point these paths to it. -->
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
+<style>
+  :root{
+    --bg:#0b1626; --panel:#12233a; --panel2:#18304f; --line:#24405f;
+    --text:#e8eef6; --muted:#8fa3bb; --orange:#f08c00; --yellow:#ffd43b; --green:#40c057; --red:#fa5252;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden;
+    -webkit-user-select:none;user-select:none}
+  #app{display:grid;grid-template-rows:56px 1fr;height:100vh}
+  header{display:flex;align-items:center;gap:14px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header h1{font-size:18px;margin:0;font-weight:700;letter-spacing:.3px;white-space:nowrap}
+  header button, header select{white-space:nowrap;padding:8px 10px}
+  header h1 span{color:var(--orange)}
+  .pill{font-size:13px;color:var(--muted);padding:4px 10px;border:1px solid var(--line);border-radius:999px;white-space:nowrap}
+  .live{display:inline-flex;align-items:center;gap:6px}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--muted)}
+  .dot.on{background:var(--red);animation:blink 1s infinite}
+  @keyframes blink{50%{opacity:.25}}
+  .spacer{flex:1}
+  button,select{font:inherit;font-size:15px;color:var(--text);background:var(--panel2);border:1px solid var(--line);
+    border-radius:10px;padding:8px 14px;cursor:pointer}
+  button.primary{background:var(--orange);border-color:var(--orange);color:#111;font-weight:700;min-width:120px}
+  button.primary.stop{background:var(--red);border-color:var(--red);color:#fff}
+  main{display:grid;grid-template-columns:1fr 340px;min-height:0}
+  #left{display:grid;grid-template-rows:1fr auto;min-height:0;padding:12px;gap:10px}
+  #stage{position:relative;background:#000;border-radius:12px;overflow:hidden;min-height:0}
+  #view{width:100%;height:100%;display:block}
+  #msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
+    color:var(--muted);font-size:18px;padding:30px;pointer-events:none}
+  #timeline{width:100%;height:110px;display:block;background:var(--panel);border-radius:12px;border:1px solid var(--line)}
+  aside{background:var(--panel);border-left:1px solid var(--line);padding:14px;display:flex;flex-direction:column;gap:12px;overflow:auto}
+  .big{background:var(--panel2);border-radius:14px;padding:14px;border:1px solid var(--line)}
+  .big .lbl{font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.8px}
+  .big .val{font-size:44px;font-weight:800;color:var(--yellow);line-height:1.1;font-variant-numeric:tabular-nums}
+  .big .unit{font-size:18px;color:var(--muted);font-weight:600}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .small .val{font-size:26px;color:var(--text)}
+  .card{background:var(--panel2);border-radius:12px;padding:10px 12px;border-left:6px solid var(--muted)}
+  .card .top{display:flex;justify-content:space-between;align-items:baseline}
+  .card .id{font-weight:800;font-size:16px}
+  .card .mach{color:var(--muted);font-size:13px}
+  .card .act{font-size:20px;font-weight:700;margin:2px 0}
+  .card .nums{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+  .note{font-size:11px;color:var(--muted);line-height:1.4}
+  #summary{position:fixed;inset:0;background:rgba(5,12,22,.92);display:none;align-items:center;justify-content:center;z-index:20}
+  #summary .box{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:28px 32px;width:min(760px,92vw)}
+  #summary h2{margin:0 0 4px;font-size:26px}
+  #summary .total{font-size:64px;font-weight:800;color:var(--yellow);margin:8px 0}
+  .srow{display:grid;grid-template-columns:150px 1fr 90px;gap:12px;align-items:center;margin:8px 0}
+  .bar{display:flex;height:22px;border-radius:6px;overflow:hidden;background:#0003}
+  .bar div{height:100%}
+  .legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;font-size:13px;color:var(--muted)}
+  .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  #settings{position:fixed;top:60px;right:10px;width:300px;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:14px;display:none;z-index:30;font-size:14px}
+  #settings label{display:flex;justify-content:space-between;align-items:center;margin:8px 0;gap:8px}
+  #settings input[type=number]{width:80px;font:inherit;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px}
+  input[type=file]{display:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>EcoSight-<span>AI</span> · Live Site Monitor</h1>
+    <span class="pill live"><span id="liveDot" class="dot"></span><span id="clock">00:00</span></span>
+    <span class="pill" id="modelStatus">Model: not loaded</span>
+    <span class="pill" id="fps">– fps</span>
+    <div class="spacer"></div>
+    <select id="source">
+      <option value="camera">Camera</option>
+      <option value="file">Video file</option>
+      <option value="sim">Simulation</option>
+    </select>
+    <button id="btnVideo">Open video</button>
+    <button id="btnModel">Load model</button>
+    <button id="btnGear">⚙</button>
+    <button id="btnStart" class="primary">Start</button>
+  </header>
+  <main>
+    <div id="left">
+      <div id="stage"><canvas id="view"></canvas><div id="msg">Choose a source to begin.</div></div>
+      <canvas id="timeline"></canvas>
+    </div>
+    <aside>
+      <div class="big">
+        <div class="lbl">Site CO₂ this session</div>
+        <div class="val"><span id="totCO2">0.00</span> <span class="unit">kg</span></div>
+      </div>
+      <div class="row2">
+        <div class="big small"><div class="lbl">Emitting now</div><div class="val"><span id="rateNow">0.0</span> <span class="unit">kg/h</span></div></div>
+        <div class="big small"><div class="lbl">Machines</div><div class="val"><span id="nMach">0</span></div></div>
+      </div>
+      <div id="cards"></div>
+      <div class="note">CO₂ is a real-machine equivalent: activity time × fuel rate × 2.697 kg CO₂ per litre of diesel (EPA). Rates from the EcoSight-AI fuel rate workbook.</div>
+    </aside>
+  </main>
+</div>
+
+<div id="summary"><div class="box">
+  <h2>Session summary</h2>
+  <div class="note" id="sumMeta"></div>
+  <div class="total"><span id="sumTotal">0.00</span> <span class="unit">kg CO₂</span></div>
+  <div id="sumRows"></div>
+  <div class="legend" id="sumLegend"></div>
+  <div style="margin-top:20px;text-align:right"><button class="primary" id="btnNew">New session</button></div>
+</div></div>
+
+<div id="settings">
+  <b>Settings</b>
+  <label>Detection confidence <input type="number" step="0.05" min="0.05" max="0.95" data-k="confThreshold"></label>
+  <label>Model input size (px) <input type="number" step="32" min="256" max="1280" data-k="inputSize"></label>
+  <label>Idle after still (s) <input type="number" step="0.5" min="0.5" max="20" data-k="idleSeconds"></label>
+  <label>Body motion threshold <input type="number" step="0.01" min="0.005" max="0.5" data-k="bodyMoveThresh"></label>
+  <label>Shape change threshold <input type="number" step="0.01" min="0.01" max="0.5" data-k="shapeThresh"></label>
+  <label>Pixel change share <input type="number" step="0.01" min="0.005" max="0.5" data-k="pixFrac"></label>
+  <label>Loader: min travel shown (s) <input type="number" step="0.1" min="0" max="5" data-k="minTravelShow"></label>
+  <label>Show debug values <input type="checkbox" id="dbg"></label>
+  <div class="note">Tune these on your recorded clips. Values are kept until the page is reloaded.</div>
+</div>
+
+<input type="file" id="fileModel" accept=".onnx">
+<input type="file" id="fileVideo" accept="video/*">
+<video id="video" playsinline muted loop style="display:none"></video>
+
+<script>
+/* =====================================================================
+   CONFIG — edit this block only
+   ===================================================================== */
+/* Which model is loaded:
+   'toys'  = the new RC-toy detector (best.onnx, 10 activity labels)
+   'real6' = the existing EcoSight detector (YOLO26m v3-B, 6 machine types) - for testing camera, speed, boxes, tracking, idle, CO2.
+             Activities are placeholders in this mode (Excavator -> Excavating/Idle, Loader -> Travelling empty/Loading/Idle, Truck -> Travelling/Idle). */
+const MODEL_SET = 'toys';
+
+const PRESETS = {
+  real6: {
+    modelUrl: 'ecosight_real6.onnx',
+    classes: ['Excavator', 'Mobile_Crane', 'Plate_Compactor', 'Truck', 'Vibratory_Compactor', 'Wheel_Loaders'],
+    classMap: {   // crane and compactors are not on the demo table, so they are ignored
+      'Excavator':     ['excavator', 'dig'],
+      'Wheel_Loaders': ['loader', 'empty'],
+      'Truck':         ['truck', 'body'],
+    },
+  },
+};
+
+const CFG = {
+  modelUrl: 'best.onnx',        // ONNX file placed next to this page
+  inputSize: 480,               // must match imgsz used in model.export(...) - model exported at 480 px
+  confThreshold: 0.40,
+  nmsIou: 0.6,
+
+  // Class names in the SAME ORDER as `names` in your data.yaml (Roboflow export is alphabetical).
+  classes: [
+    'Excavator-Dumping', 'Excavator-Excavating', 'Excavator-SwingEmpty', 'Excavator-SwingFull',
+    'Loader-Dumping', 'Loader-Loading', 'Loader-Travelling Full', 'Loader-Travelling empty',   // exact names and order of the trained model
+    'Truck-Dumping', 'Truck-Travelling'
+  ],
+  // label name -> [machine, what the frame shows]. Idle and moving/stopped are decided by the page from motion.
+  classMap: {
+    'Excavator-Excavating':   ['excavator', 'dig'],
+    'Excavator-SwingFull':    ['excavator', 'full'],
+    'Excavator-Dumping':      ['excavator', 'dump'],
+    'Excavator-SwingEmpty':   ['excavator', 'empty'],
+    'Loader-Loading':         ['loader', 'inpile'],
+    'Loader-Travelling Full': ['loader', 'full'],
+    'Loader-Dumping':         ['loader', 'dump'],
+    'Loader-Travelling empty':['loader', 'empty'],
+    'Truck-Travelling':       ['truck', 'body'],
+    'Truck-Dumping':          ['truck', 'dump'],
+  },
+
+  // Demo has exactly one machine of each type: keep ONE fixed ID per type, even after it is hidden
+  onePerType: true,
+  fixedIds: { excavator: 1, loader: 2, truck: 3 },   // EQ01 excavator, EQ02 loader, EQ03 truck
+
+  // Activity rules
+  idleSeconds: 3.0,     // excavator/loader: machine and bucket still for this long -> Idle (also from Dumping)
+  motionWindow: 0.5,    // seconds compared for motion
+  bodyMoveThresh: 0.05, // bottom-centre shift / box diagonal over the window -> machine is driving
+  shapeThresh: 0.08,    // relative change of box width+height+top -> arm/bucket moving
+  pixDiff: 25,          // a pixel counts as changed if its grey level changes by more than this (0-255)
+  pixFrac: 0.06,        // share of changed pixels inside the box -> arm/bucket moving (camera shake is removed first)
+  poseWindow: 1.0,      // loader: model poses are voted over this many seconds
+  minTravelShow: 0.8,   // loader: Travelling full/empty stays at least this long before the next step
+  holdBack: 1.0,
+  leaveTruckThresh: 0.06,  // loader: rear wheels move this much (share of box size, over 0.5 s) away from the truck -> Travelling empty
+  holdLeaveTruck: 0.15,    // loader: Dumping -> Travelling empty shows this fast        // loader: going one step back in the cycle (another bite of the pile, a second dump) needs this long
+  holdSeconds: 0.5,         // a new activity must last this long before it is shown
+  holdDumping: 0.4,
+  holdTruckTravel: 0.2,
+  truckIdleSeconds: 0.7,    // truck shows Idle this soon after it stops driving
+  bucketOverrideSeconds: 1.5, // model sees full/empty against the cycle for this long -> follow the model
+  truckMoveThresh: 0.08,    // smoothed truck centre shift / box diagonal over 1 s -> driving
+  truckMoveThreshBusy: 0.30,// same, while a bucket/loader overlaps the truck (box jumps when it is hidden)
+
+  // Fuel rates, litres per hour, from EcoSight_AI_Fuel_CO2_Rates_v2.xlsx (sheet Fuel_CO2_rates).
+  // Working rates: Caterpillar Performance Handbook band midpoints. Idle: Mode-1 PEMS rate x engine power (Lewis et al.).
+  fuelLph: {
+    excavator: { // CAT 320F L
+      'Excavating': 13.6, 'Swing full': 19.05, 'Swing empty': 8.15, 'Dumping': 19.05 /* = Swing full */,
+      'Idle': 6.1930064682 },
+    loader: {    // CAT 950M  ('Loading' = workbook row "Excavating")
+      'Loading': 13.65, 'Travelling full': 11.35, 'Travelling empty': 8.8, 'Dumping': 11.35,
+      'Idle': 4.34018076255 },
+    truck: {     // CAT 740C EJ
+      'Travelling full': 29.4, 'Travelling empty': 18.1, 'Dumping': 29.4,
+      'Idle': 7.73618185044 },
+  },
+  co2PerLitre: 2.69719792572007,   // EPA, diesel (kg CO2 per litre)
+
+  machineName: { excavator: 'Excavator', loader: 'Wheel loader', truck: 'Truck' },
+};
+
+const ACT_COLOR = {
+  'Excavating':'#e8590c', 'Swing full':'#f08c00', 'Swing empty':'#fcc419', 'Dumping':'#e64980',
+  'Loading':'#be4bdb', 'Travelling full':'#228be6', 'Travelling empty':'#74c0fc', 'Travelling':'#228be6',
+  'Idle':'#868e96'
+};
+
+/* =====================================================================
+   Elements & state
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const view = $('view'), vctx = view.getContext('2d');
+const tl = $('timeline'), tctx = tl.getContext('2d');
+const video = $('video');
+const work = document.createElement('canvas'); const wctx = work.getContext('2d', {willReadFrequently:true});
+const pre = document.createElement('canvas'); const pctx = pre.getContext('2d', {willReadFrequently:true});
+const tiny = document.createElement('canvas'); tiny.width = tiny.height = 16;
+const tctxTiny = tiny.getContext('2d', {willReadFrequently:true});
+
+let session = null;          // ort.InferenceSession
+let sourceMode = 'none';
+let busy = false;
+let lastDets = [];
+let tracks = [];             // all tracks this session (alive and finished)
+let nextId = 1;
+let running = false, sessStart = 0, sessElapsed = 0;
+let fpsT = [], debug = false;
+let simCanvas = null, sim = null;
+let wakeLock = null;
+
+/* =====================================================================
+   Model loading
+   ===================================================================== */
+async function createSession(buf){
+  if (typeof ort === 'undefined') throw new Error('ONNX Runtime did not load (offline?)');
+  ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+  for (const ep of [['webgpu'], ['wasm']]) {
+    try { const s = await ort.InferenceSession.create(buf, {executionProviders: ep}); s._ep = ep[0]; return s; }
+    catch(e){ console.warn('EP failed', ep, e); }
+  }
+  throw new Error('Could not create a model session');
+}
+async function fetchModelBuffer(url){
+  const opt = {cache: 'no-cache'};        // always check for a newer model, never mix old and new parts
+  let r = await fetch(url, opt);
+  if (r.ok) return await r.arrayBuffer();
+  const parts = [];                       // model split into url.part1, url.part2, ...
+  for (let i = 1; i < 50; i++){
+    r = await fetch(`${url}.part${i}`, opt); if (!r.ok) break;
+    parts.push(new Uint8Array(await r.arrayBuffer()));
+  }
+  if (!parts.length) throw new Error('not found');
+  const total = parts.reduce((n,p)=>n+p.length,0), out = new Uint8Array(total); let o = 0;
+  for (const p of parts){ out.set(p,o); o += p.length; }
+  return out.buffer;
+}
+async function loadModelFromUrl(){
+  try {
+    $('modelStatus').textContent = 'Model: loading…';
+    const buf = await fetchModelBuffer(CFG.modelUrl); session = await createSession(buf);
+    $('modelStatus').textContent = `Model: ${CFG.modelUrl} (${session._ep})`;
+  } catch(e){ $('modelStatus').textContent = 'Model: not loaded'; }
+}
+$('btnModel').onclick = () => $('fileModel').click();
+$('fileModel').onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  $('modelStatus').textContent = 'Model: loading…';
+  try { session = await createSession(await f.arrayBuffer()); $('modelStatus').textContent = `Model: ${f.name} (${session._ep})`; }
+  catch(e){ $('modelStatus').textContent = 'Model: failed – ' + e.message; }
+};
+
+/* =====================================================================
+   Sources: camera, video file, simulation
+   ===================================================================== */
+async function setSource(mode){
+  stopSim(); if (video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject = null; }
+  video.pause(); sourceMode = 'none'; resetTracks();
+  if (mode === 'camera'){
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment', width:{ideal:1280}, height:{ideal:720}}, audio:false});
+      video.srcObject = st; await video.play(); sourceMode = 'video'; setMsg('');
+    } catch(e){ setMsg('Camera not available. The page must be opened over HTTPS and camera access allowed.'); }
+  } else if (mode === 'file'){
+    $('fileVideo').click();
+  } else if (mode === 'sim'){
+    startSim(); sourceMode = 'sim'; setMsg('');
+  }
+}
+$('fileVideo').onchange = async ev => {
+  const f = ev.target.files[0]; if (!f) return;
+  video.src = URL.createObjectURL(f); await video.play(); sourceMode = 'video'; setMsg('');
+};
+$('source').onchange = e => setSource(e.target.value);
+$('btnVideo').onclick = () => { $('source').value = 'file'; setSource('file'); };
+function setMsg(t){ $('msg').textContent = t; $('msg').style.display = t ? 'flex' : 'none'; }
+
+function frameSource(){
+  if (sourceMode === 'sim') return {el: simCanvas, w: simCanvas.width, h: simCanvas.height};
+  if (sourceMode === 'video' && video.videoWidth) return {el: video, w: video.videoWidth, h: video.videoHeight};
+  return null;
+}
+
+/* =====================================================================
+   Inference: preprocess, run, decode (YOLO26 end-to-end or YOLOv8/11 raw)
+   ===================================================================== */
+async function detect(src){
+  const S = CFG.inputSize; pre.width = pre.height = S;
+  const scale = Math.min(S / src.w, S / src.h), nw = Math.round(src.w*scale), nh = Math.round(src.h*scale);
+  const px = Math.floor((S-nw)/2), py = Math.floor((S-nh)/2);
+  pctx.fillStyle = 'rgb(114,114,114)'; pctx.fillRect(0,0,S,S);
+  pctx.drawImage(src.el, px, py, nw, nh);
+  const d = pctx.getImageData(0,0,S,S).data, n = S*S, inp = new Float32Array(3*n);
+  for (let i=0, j=0; i<n; i++, j+=4){ inp[i]=d[j]/255; inp[i+n]=d[j+1]/255; inp[i+2*n]=d[j+2]/255; }
+  const feeds = {}; feeds[session.inputNames[0]] = new ort.Tensor('float32', inp, [1,3,S,S]);
+  const out = await session.run(feeds);
+  const t = out[session.outputNames[0]];
+  return decode(t.data, t.dims, scale, px, py, src.w, src.h);
+}
+function decode(data, dims, scale, px, py, W, H){
+  const nc = CFG.classes.length, dets = [];
+  const push = (x1,y1,x2,y2,score,cls) => {
+    if (score < CFG.confThreshold || cls < 0 || cls >= nc) return;
+    x1=(x1-px)/scale; x2=(x2-px)/scale; y1=(y1-py)/scale; y2=(y2-py)/scale;
+    x1=Math.max(0,x1); y1=Math.max(0,y1); x2=Math.min(W,x2); y2=Math.min(H,y2);
+    if (x2-x1 < 4 || y2-y1 < 4) return;
+    const name = CFG.classes[cls], m = CFG.classMap[name]; if (!m) return;
+    dets.push({x1,y1,x2,y2,score,name,machine:m[0],pose:m[1]});
+  };
+  if (dims.length === 3 && dims[2] === 6){                      // [1, N, 6] end-to-end (YOLO26)
+    for (let i=0;i<dims[1];i++){ const o=i*6; push(data[o],data[o+1],data[o+2],data[o+3],data[o+4],Math.round(data[o+5])); }
+    return nms(dets, 0.8);
+  }
+  let N, get;
+  if (dims[1] === 4+nc){ N = dims[2]; get = (i,k) => data[k*N+i]; }   // [1, 4+nc, N]
+  else if (dims[2] === 4+nc){ N = dims[1]; get = (i,k) => data[i*(4+nc)+k]; } // [1, N, 4+nc]
+  else { console.error('Unknown output shape', dims, 'classes in CONFIG:', nc); return []; }
+  for (let i=0;i<N;i++){
+    let best=-1, bs=0; for (let c=0;c<nc;c++){ const s=get(i,4+c); if (s>bs){bs=s;best=c;} }
+    if (bs < CFG.confThreshold) continue;
+    const cx=get(i,0), cy=get(i,1), w=get(i,2), h=get(i,3);
+    push(cx-w/2, cy-h/2, cx+w/2, cy+h/2, bs, best);
+  }
+  return nms(dets, CFG.nmsIou);
+}
+function iou(a,b){
+  const ix=Math.max(0,Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1)), iy=Math.max(0,Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1));
+  const inter=ix*iy, u=(a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-inter; return u>0?inter/u:0;
+}
+function nms(dets, thr){                       // class-agnostic: one box per machine
+  dets.sort((a,b)=>b.score-a.score); const keep=[];
+  for (const d of dets){ if (keep.every(k => iou(k,d) < thr)) keep.push(d); }
+  return keep;
+}
+
+/* =====================================================================
+   Tracking + motion + activity
+   ===================================================================== */
+function resetTracks(){ tracks = []; nextId = 1; }
+const diag = b => Math.hypot(b.x2-b.x1, b.y2-b.y1);
+const alive = () => tracks.filter(t => t.alive);
+
+function updateTracksOnePerType(dets, now){
+  const best = {};                                   // highest-confidence box per machine type
+  for (const d of dets) if (!best[d.machine] || d.score > best[d.machine].score) best[d.machine] = d;
+  for (const [m, d] of Object.entries(best)){
+    let t = tracks.find(x => x.machine === m);
+    if (!t){
+      t = {id: CFG.fixedIds[m] || nextId++, machine: m, alive: true, box: d, lastSeen: now, poses: [], poseHist: [], hist: [],
+           lastMoveT: -1e9, activity: 'Idle', co2: 0, actTime: {}, segs: [], lastAcc: now, dbg: ''};
+      tracks.push(t);
+    } else if (now - t.lastSeen > 1.0){             // back after being hidden: same ID, fresh motion history
+      t.hist = []; t.poseHist = []; t.lastAcc = now; t.alive = true; closeSeg(t);
+    }
+    t.alive = true; feed(t, d, now);
+  }
+  for (const t of tracks){ if (t.alive && now - t.lastSeen > 2.0){ t.alive = false; closeSeg(t); } }
+  for (const t of alive()) if (t.lastSeen === now) { measureMotion(t, now); decide(t, now); accumulate(t, now); }
+}
+
+function updateTracks(dets, now, W, H){
+  if (CFG.onePerType) return updateTracksOnePerType(dets, now);
+  const live = alive(), used = new Set();
+  // greedy match, same machine type only
+  const pairs = [];
+  dets.forEach((d,di) => live.forEach((t,ti) => {
+    if (t.machine !== d.machine) return;
+    const o = iou(t.box, d), cd = Math.hypot((t.box.x1+t.box.x2-d.x1-d.x2)/2, (t.box.y1+t.box.y2-d.y1-d.y2)/2) / diag(t.box);
+    if (o > 0.15 || cd < 0.6) pairs.push({di, ti, s: o + (1-Math.min(cd,1))*0.5});
+  }));
+  pairs.sort((a,b)=>b.s-a.s);
+  const dUsed = new Set();
+  for (const p of pairs){ if (dUsed.has(p.di) || used.has(p.ti)) continue; dUsed.add(p.di); used.add(p.ti); feed(live[p.ti], dets[p.di], now); }
+  dets.forEach((d,di) => { if (!dUsed.has(di) && d.score >= Math.max(CFG.confThreshold, 0.5)) newTrack(d, now); });
+  for (const t of live){ if (now - t.lastSeen > 2.0) { t.alive = false; closeSeg(t); } }
+  // motion + activity for tracks seen in this frame
+  for (const t of alive()) if (t.lastSeen === now) { measureMotion(t, now); decide(t, now); accumulate(t, now); }
+}
+function newTrack(d, now){
+  const t = {id: nextId++, machine: d.machine, alive: true, box: d, lastSeen: now, poses: [], poseHist: [], hist: [],
+             lastMoveT: -1e9, activity: 'Idle', co2: 0, actTime: {}, segs: [], lastAcc: now, dbg: ''};
+  tracks.push(t); feed(t, d, now);
+}
+function feed(t, d, now){
+  t.box = d; t.lastSeen = now;
+  t.poses.push(d.pose); if (t.poses.length > 8) t.poses.shift();
+  t.hist.push({t: now, x1:d.x1, y1:d.y1, x2:d.x2, y2:d.y2}); while (t.hist.length && now - t.hist[0].t > 3) t.hist.shift();
+  t.poseHist.push({t: now, pose: d.pose}); while (t.poseHist.length && now - t.poseHist[0].t > 3) t.poseHist.shift();
+}
+function majority(a){ const c={}; let b=a[a.length-1], m=0; for (const x of a){ c[x]=(c[x]||0)+1; if (c[x]>m){m=c[x];b=x;} } return b; }
+function atAgo(arr, now, sec){ // newest entry at least `sec` old
+  for (let i = arr.length-1; i >= 0; i--) if (now - arr[i].t >= sec) return arr[i];
+  return null;
+}
+/* Motion is measured on a small grey copy of each frame (the 320 px `work` canvas).
+   Camera shake is removed first: the whole frame is shifted to best match the frame ~0.5 s ago. */
+let frames = [];
+const cam = {cur: null, old: null, dx: 0, dy: 0};
+const CAM_M = 12;                       // border kept free for the shake search (px of the 320 px frame)
+function greyFrame(){
+  const W = work.width, H = work.height, d = wctx.getImageData(0,0,W,H).data, g = new Uint8Array(W*H);
+  for (let i=0, j=0; i<W*H; i++, j+=4) g[i] = (d[j]*77 + d[j+1]*150 + d[j+2]*29) >> 8;
+  return g;
+}
+function updateFrameMotion(now){
+  const W = work.width, H = work.height, g = greyFrame();
+  if (frames.length && (frames[0].w !== W || frames[0].h !== H)) frames = [];
+  frames.push({t: now, g, w: W, h: H}); while (frames.length && now - frames[0].t > 2) frames.shift();
+  const old = atAgo(frames, now, CFG.motionWindow);
+  cam.cur = g; cam.old = old ? old.g : null; cam.dx = 0; cam.dy = 0;
+  if (!old) return;
+  const o = old.g, m = CAM_M;
+  const sad = (dx, dy, step) => { let s = 0;
+    for (let y=m; y<H-m; y+=step){ const rn=(y+dy)*W+dx, ro=y*W; for (let x=m; x<W-m; x+=step) s += Math.abs(g[rn+x]-o[ro+x]); }
+    return s; };
+  let best = [Infinity, 0, 0];
+  for (let dy=-10; dy<=10; dy+=2) for (let dx=-10; dx<=10; dx+=2){ const v = sad(dx,dy,4); if (v < best[0]) best = [v,dx,dy]; }
+  const [, cx, cy] = best; best = [Infinity, cx, cy];
+  for (let dy=cy-1; dy<=cy+1; dy++) for (let dx=cx-1; dx<=cx+1; dx++){
+    if (Math.abs(dx) > m-1 || Math.abs(dy) > m-1) continue;
+    const v = sad(dx,dy,2); if (v < best[0]) best = [v,dx,dy]; }
+  cam.dx = best[1]; cam.dy = best[2];
+}
+// Share of pixels inside the box (8% inset) that changed over the motion window, after removing camera shake
+function boxChange(b){
+  if (!cam.old || !cam.cur) return 0;
+  const W = work.width, H = work.height, sx = W/curW, sy = H/curH, bw = b.x2-b.x1, bh = b.y2-b.y1, m = CAM_M;
+  const x1 = Math.max(m, Math.floor((b.x1+0.08*bw)*sx)), x2 = Math.min(W-m, Math.ceil((b.x2-0.08*bw)*sx));
+  const y1 = Math.max(m, Math.floor((b.y1+0.08*bh)*sy)), y2 = Math.min(H-m, Math.ceil((b.y2-0.08*bh)*sy));
+  let n = 0, c = 0; const g = cam.cur, o = cam.old, dx = cam.dx, dy = cam.dy;
+  for (let y=y1; y<y2; y++){ const rc = y*W, ro = (y-dy)*W - dx;
+    for (let x=x1; x<x2; x++){ n++; if (Math.abs(g[rc+x] - o[ro+x]) > CFG.pixDiff) c++; } }
+  return n ? c/n : 0;
+}
+function medBottom(arr){       // median bottom-centre of a few boxes (removes one-frame box jumps)
+  const med = a => { const s = a.slice().sort((p,q)=>p-q); return s[Math.floor(s.length/2)]; };
+  return [med(arr.map(h => (h.x1+h.x2)/2)), med(arr.map(h => h.y2))];
+}
+function measureMotion(t, now){
+  const b = t.box;
+  t.bodyMoving = false; t.armMoving = false; t.shapeMoving = false;
+  let body = 0, shape = 0;
+  const recent = t.hist.slice(-3), oi = t.hist.lastIndexOf(atAgo(t.hist, now, CFG.motionWindow));
+  if (oi >= 0){
+    const oldSet = t.hist.slice(Math.max(0, oi-1), oi+2), old = t.hist[oi], D = diag(b);
+    const c1 = medBottom(recent), c0 = medBottom(oldSet);
+    const kx = curW / work.width, ky = curH / work.height;          // camera shake in source pixels
+    body = Math.hypot(c1[0]-c0[0]-cam.dx*kx, c1[1]-c0[1]-cam.dy*ky) / D;
+    const w=b.x2-b.x1, h=b.y2-b.y1, ow=old.x2-old.x1, oh=old.y2-old.y1;
+    shape = Math.abs(w-ow)/w + Math.abs(h-oh)/h + Math.abs(b.y1-old.y1)/h;
+    t.bodyMoving = body > CFG.bodyMoveThresh;
+    t.shapeMoving = shape > CFG.shapeThresh;
+  }
+  const pix = boxChange(b);
+  t.armMoving = pix > CFG.pixFrac;
+  t.anyMoving = t.bodyMoving || t.armMoving;        // box size jitter alone does not count as moving
+  if (t.anyMoving) t.lastMoveT = now;
+  t.pix = pix;
+  t.dbg = `body ${body.toFixed(3)} pix ${pix.toFixed(3)} still ${Math.min(99, Math.max(0, now - t.lastMoveT)).toFixed(1)}s cam ${cam.dx},${cam.dy}`;
+}
+function truckNear(t){
+  return alive().find(o => o.machine === 'truck' && o !== t && (() => {
+    const b=o.box, ex=(b.x2-b.x1)*0.25, ey=(b.y2-b.y1)*0.25;
+    return iou(t.box, {x1:b.x1-ex, y1:b.y1-ey, x2:b.x2+ex, y2:b.y2+ey}) > 0;
+  })());
+}
+const nearTruck = t => !!truckNear(t);
+// A truck becomes "full" when an excavator or loader dumps into it, and "empty" after it dumps.
+function markLoaded(t){ if (t.activity === 'Dumping'){ const tr = truckNear(t); if (tr) tr.loaded = true; } }
+function otherMachineOn(t, now){        // another machine overlapping this box (e.g. bucket over the truck)
+  const b=t.box, ex=(b.x2-b.x1)*0.1, ey=(b.y2-b.y1)*0.1, big={x1:b.x1-ex,y1:b.y1-ey,x2:b.x2+ex,y2:b.y2+ey};
+  return alive().some(o => o !== t && now - o.lastSeen < 0.6 && iou(big, o.box) > 0.02);
+}
+// Truck driving = its smoothed centre keeps moving. A median over ~0.6 s removes one-frame box jumps
+// (e.g. when a bucket passes over the truck), so loading never looks like driving, but real driving
+// forward or backward always does.
+function smoothCentre(t, at){
+  const pts = t.hist.filter(h => h.t <= at && h.t > at - 1.2);
+  if (pts.length < 2) return null;
+  // median of 3+ boxes (one bad box can't win); with only 2 boxes, their average
+  const med = a => { const s = a.slice().sort((x,y)=>x-y); return s.length === 2 ? (s[0]+s[1])/2 : s[Math.floor(s.length/2)]; };
+  return [med(pts.map(h => (h.x1+h.x2)/2)), med(pts.map(h => (h.y1+h.y2)/2))];
+}
+function truckMoving(t, now){
+  const c1 = smoothCentre(t, now), c0 = smoothCentre(t, now - 1.0);
+  if (!c1 || !c0) return false;
+  t.truckShift = Math.hypot(c1[0]-c0[0], c1[1]-c0[1]) / diag(t.box);
+  return t.truckShift > CFG.truckMoveThresh;
+}
+// Bucket state follows the cycle (full after digging/loading, empty after dumping).
+// If the model keeps seeing the other state for a while (a missed dig, for example), trust the model.
+function bucketFull(t, now, pose){
+  const seen = pose === 'full' ? true : pose === 'empty' ? false : null;
+  if (t.bucketFull === undefined) return seen === null ? false : seen;
+  if (seen === null || seen === t.bucketFull){ t.bucketDisagreeSince = null; return t.bucketFull; }
+  if (t.bucketDisagreeSince == null) t.bucketDisagreeSince = now;
+  if (now - t.bucketDisagreeSince >= CFG.bucketOverrideSeconds){ t.bucketFull = seen; t.bucketDisagreeSince = null; }
+  return t.bucketFull;
+}
+// Candidate activity from what the model sees + motion + the logic of the work cycle
+function candidate(t, now, pose){
+  if (t.machine === 'excavator'){
+    if (pose === 'dump') return 'Dumping';
+    if (pose === 'dig')  return 'Excavating';
+    return bucketFull(t, now, pose) ? 'Swing full' : 'Swing empty';
+  }
+  // truck
+  if (pose === 'dump') return 'Dumping';
+  if (truckMoving(t, now)) return 'Travelling';
+  return 'Idle';
+}
+/* Wheel loader: a fixed work cycle  Loading -> Travelling full -> Dumping -> Travelling empty -> Loading.
+   The model's poses are voted over the last second. A step can only go forward in the cycle;
+   if the model jumps over a travel step (e.g. Loading straight to Dumping), the travel step is shown first. */
+const LOADER_CYCLE = ['Loading', 'Travelling full', 'Dumping', 'Travelling empty'];
+function loaderEvidence(t, now){
+  const w = t.poseHist.filter(p => now - p.t <= CFG.poseWindow);
+  if (!w.length) return null;
+  const n = {load: 0, dump: 0, travel: 0}; let full = 0, empty = 0;
+  for (const p of w){
+    n[p.pose === 'inpile' ? 'load' : p.pose === 'dump' ? 'dump' : 'travel']++;
+    if (p.pose === 'full') full++; if (p.pose === 'empty') empty++;
+  }
+  t.seesFull = full > empty ? true : empty > full ? false : null;       // what the model says about the bucket
+  const k = Object.keys(n).reduce((a,b) => n[a] >= n[b] ? a : b);
+  if (t.bodyMoving && n.load < 0.6*w.length && n.dump < 0.6*w.length) return 'travel';   // clearly driving
+  if (n[k] < 0.5*w.length) return null;                                                   // no clear majority: keep
+  // Missed work step: bucket now empty at the truck -> it dumped; bucket now full away from the truck -> it loaded
+  if (k === 'travel' && t.activity === 'Travelling full' && t.seesFull === false && nearTruck(t)) return 'dump';
+  if (k === 'travel' && t.activity === 'Travelling empty' && t.seesFull === true && !nearTruck(t)) return 'load';
+  // Leaving the pile needs a full-bucket look, leaving the truck an empty-bucket look (unless the loader clearly drives)
+  if (k === 'travel' && !t.bodyMoving){
+    if (t.activity === 'Loading' && t.seesFull === false) return null;
+    if (t.activity === 'Dumping' && t.seesFull === true) return null;
+  }
+  return k;
+}
+// Loader leaving the truck: distance from the truck centre to the loader's rear bottom corner grows.
+// The rear wheels are used because the bucket side changes while the bucket tips.
+function leavingTruck(t, now){
+  const tr = alive().find(o => o.machine === 'truck' && now - o.lastSeen < 1.0); if (!tr) return false;
+  const oi = t.hist.lastIndexOf(atAgo(t.hist, now, CFG.motionWindow)); if (oi < 0) return false;
+  const tc = [(tr.box.x1+tr.box.x2)/2, (tr.box.y1+tr.box.y2)/2];
+  const rear = arr => { const med = a => { const q = a.slice().sort((p,r)=>p-r); return q[Math.floor(q.length/2)]; };
+    const b = {x1: med(arr.map(h=>h.x1)), x2: med(arr.map(h=>h.x2)), y2: med(arr.map(h=>h.y2))};
+    return Math.max(Math.hypot(b.x1-tc[0], b.y2-tc[1]), Math.hypot(b.x2-tc[0], b.y2-tc[1])); };
+  const grow = (rear(t.hist.slice(-3)) - rear(t.hist.slice(Math.max(0,oi-1), oi+2))) / diag(t.box);
+  t.leaveVal = grow;
+  return grow > CFG.leaveTruckThresh;
+}
+function loaderNext(t, now){
+  // Dumping is over as soon as the loader moves away from the truck (unless the model still sees a full bucket),
+  // or the model sees an empty bucket (2 of the last 3 frames)
+  if (t.activity === 'Dumping'){
+    const last = t.poseHist.slice(-3).map(p => p.pose);
+    const empties = last.filter(p => p === 'empty').length;
+    // Bucket still full or still tipped (2 of the last 3 frames): only repositioning or camera shake, not done dumping
+    const busy = last.filter(p => p === 'full').length >= 2 || last.filter(p => p === 'dump').length >= 2;
+    const lv = !busy && leavingTruck(t, now), mv = !busy && t.bodyMoving;
+    if (lv || empties >= 2 || mv){ t.why = `leave ${lv} ${(t.leaveVal||0).toFixed(3)} empties ${empties} move ${mv} poses ${last.join(',')}`;
+      return {act: 'Travelling empty', hold: CFG.holdLeaveTruck}; }
+  }
+  const ev = loaderEvidence(t, now);
+  const cur = t.activity === 'Idle' ? t.lastWork : t.activity;
+  if (!ev) return {act: t.activity === 'Idle' && cur ? cur : t.activity, hold: CFG.holdSeconds};
+  let target = ev === 'load' ? 'Loading' : ev === 'dump' ? 'Dumping'
+    : (cur === 'Loading' || cur === 'Travelling full') ? 'Travelling full'
+    : (cur === 'Dumping' || cur === 'Travelling empty') ? 'Travelling empty'
+    : ((t.seesFull ?? t.bucketFull) ? 'Travelling full' : 'Travelling empty');   // cycle position unknown: ask the model
+  if (!cur || !LOADER_CYCLE.includes(cur)) return {act: target, hold: CFG.holdSeconds};
+  const i = LOADER_CYCLE.indexOf(cur), d = (LOADER_CYCLE.indexOf(target) - i + 4) % 4;
+  if (d === 0) return {act: cur, hold: 0};                                   // same step (also: back from Idle)
+  if (d === 1) return {act: target, hold: target === 'Dumping' ? CFG.holdDumping : CFG.holdSeconds};
+  if (d === 2){                                                              // jumped over one step
+    const skipped = LOADER_CYCLE[(i+1) % 4];
+    if (skipped.startsWith('Travelling')) return {act: skipped, hold: CFG.holdSeconds};   // show the travel first
+    return {act: target, hold: CFG.holdBack};
+  }
+  return {act: target, hold: CFG.holdBack};                                  // one step back (another bite / second dump)
+}
+function decide(t, now){
+  const pose = majority(t.poses.slice(-3));
+  t.pose = pose;
+  let cand, loaderHold = CFG.holdSeconds;
+  if (t.machine === 'truck'){
+    // Truck: Dumping when the bed is up; Travelling whenever it drives (forward or backward);
+    // Idle only after it has not driven for idleSeconds (sand falling in while loading does not count).
+    const moving = truckMoving(t, now);
+    if (moving) t.truckLastMove = now;
+    if (pose === 'dump') cand = 'Dumping';
+    else if (moving) cand = 'Travelling';
+    else if (now - (t.truckLastMove ?? -1e9) >= CFG.truckIdleSeconds) cand = 'Idle';
+    else cand = t.activity === 'Dumping' ? 'Idle' : (t.activity || 'Idle');
+    t.dbg = `shift ${(t.truckShift||0).toFixed(3)}`;
+  }
+  // Excavator and loader: Idle when machine and bucket have been still for idleSeconds (any activity, Dumping too)
+  else if (now - t.lastMoveT >= CFG.idleSeconds) cand = 'Idle';
+  else if (t.machine === 'loader'){ const n = loaderNext(t, now); cand = n.act; loaderHold = n.hold; }
+  else if (!t.anyMoving && t.activity && t.activity !== 'Idle') cand = t.activity;   // short pause: keep activity
+  else cand = candidate(t, now, pose);
+
+  // Hold: a new activity must stay for a moment before it is shown (no flicker between activities)
+  let hold = cand === 'Idle' ? 0 : cand === 'Dumping' ? CFG.holdDumping : (t.machine === 'truck' && cand === 'Travelling') ? CFG.holdTruckTravel : CFG.holdSeconds;
+  if (t.machine === 'loader' && cand !== 'Idle') hold = loaderHold;
+  // Loader: a travel step stays on screen at least minTravelShow before the next step
+  const travelLock = t.machine === 'loader' && cand !== 'Idle' && t.activity.startsWith('Travelling') && now - (t.actSince ?? -1e9) < CFG.minTravelShow;
+  if (cand !== t.activity){
+    if (t.cand !== cand){ t.cand = cand; t.candSince = now; }
+    if (now - t.candSince >= hold && !travelLock){ t.activity = cand; t.actSince = now; logAct(t); }
+  } else t.cand = null;
+  if (t.activity !== 'Idle') t.lastWork = t.activity;
+
+  // Cycle memory: bucket full after digging/loading, empty after dumping; truck full after being dumped into
+  if (t.activity === 'Excavating' || t.activity === 'Loading') t.bucketFull = true;
+  if (t.activity === 'Dumping'){ t.bucketFull = false; if (t.machine === 'truck') t.loaded = false; else markLoaded(t); }
+}
+// Activity changes, kept for checking a recorded run (open the browser console and type: ecoLog)
+const ecoLog = []; window.ecoLog = ecoLog;
+function logAct(t){
+  ecoLog.push({t: +(video.currentTime || 0).toFixed(2), id: t.id, m: t.machine, a: t.activity, why: t.why}); t.why = '';
+  if (ecoLog.length > 5000) ecoLog.shift();
+}
+function rateKgH(t){
+  let a = t.activity;
+  if (t.machine === 'truck' && a === 'Travelling') a = t.loaded ? 'Travelling full' : 'Travelling empty';  // shown as "Travelling", rate by load
+  const r = (CFG.fuelLph[t.machine]||{})[a]; return (r||0) * CFG.co2PerLitre; }
+function accumulate(t, now){
+  const dt = Math.min(0.5, Math.max(0, now - t.lastAcc)); t.lastAcc = now;
+  if (!running) return;
+  t.co2 += rateKgH(t) * dt / 3600;
+  t.actTime[t.activity] = (t.actTime[t.activity]||0) + dt;
+  const st = now - sessStart, last = t.segs[t.segs.length-1];
+  if (last && last.act === t.activity && !last.closed && st - last.t1 < 1.0) last.t1 = st;
+  else { if (last) last.closed = true; t.segs.push({act: t.activity, t0: Math.max(0, st-dt), t1: st}); }
+}
+function closeSeg(t){ const l = t.segs[t.segs.length-1]; if (l) l.closed = true; }
+
+/* =====================================================================
+   Simulation (UI test without a model)
+   ===================================================================== */
+function startSim(){
+  simCanvas = document.createElement('canvas'); simCanvas.width = 1280; simCanvas.height = 720;
+  sim = {t0: performance.now()/1000};
+}
+function stopSim(){ sim = null; }
+function simStep(){
+  const T = performance.now()/1000 - sim.t0, c = simCanvas.getContext('2d'), dets = [];
+  c.fillStyle = '#c9a26b'; c.fillRect(0,0,1280,720);
+  c.fillStyle = '#a5824f'; c.beginPath(); c.ellipse(330,520,150,70,0,0,7); c.fill();          // pit
+  c.fillStyle = '#b08850'; c.beginPath(); c.ellipse(1060,520,120,70,0,0,7); c.fill();         // pile
+  // Excavator cycle: dig 4, swing full 3, dump 2, swing empty 3, idle 3 (s)
+  const ec = T % 15; let pose, bx, by;
+  if (ec < 4){ pose='dig'; bx=330+30*Math.sin(T*3); by=500; }
+  else if (ec < 7){ pose='full'; const f=(ec-4)/3; bx=330+(620-330)*f; by=420-60*Math.sin(f*Math.PI); }
+  else if (ec < 9){ pose='dump'; bx=620; by=360+10*Math.sin(T*6); }
+  else if (ec < 12){ pose='empty'; const f=(ec-9)/3; bx=620-(620-330)*f; by=420-60*Math.sin(f*Math.PI); }
+  else { pose='empty'; bx=330; by=420; }                                                       // frozen = idle
+  const ebody = {x1:180,y1:400,x2:330,y2:520};
+  drawMachine(c, ebody, '#f2b600'); c.fillStyle='#333'; c.fillRect(bx-25,by-20,50,40);
+  dets.push(box(ebody, bx, by, 'excavator', pose));
+  // Truck: parked, dumps at 20-24 s of every 30 s
+  const tc = T % 30, tb = {x1:560,y1:300,x2:760,y2:420};
+  drawMachine(c, tb, '#e0a800');
+  const dumping = tc > 20 && tc < 24;
+  if (dumping){ c.fillStyle='#8a6a3a'; c.fillRect(560,300-40*Math.sin((tc-20)/4*Math.PI),200,30); }
+  dets.push({x1:tb.x1, y1:tb.y1-45, x2:tb.x2, y2:tb.y2, score:.9, machine:'truck', pose: dumping?'dump':'body'});
+  // Loader: pile -> truck -> pile, 16 s cycle
+  const lc = T % 16; let lx, lpose, lb = 0;
+  if (lc < 3){ lx=1000; lpose='inpile'; lb=10*Math.sin(T*4); }
+  else if (lc < 7){ lx=1000-(1000-800)*(lc-3)/4; lpose='full'; }
+  else if (lc < 9){ lx=800; lpose='full'; lb=-60*(lc-7)/2; }                                   // raising at truck
+  else if (lc < 10.5){ lx=800; lpose='dump'; lb=-60+8*Math.sin(T*6); }
+  else if (lc < 14){ lx=800+(1000-800)*(lc-10.5)/3.5; lpose='empty'; }
+  else { lx=1000; lpose='empty'; }                                                             // idle
+  const lbody = {x1:lx,y1:470,x2:lx+130,y2:560};
+  drawMachine(c, lbody, '#f2c200'); c.fillStyle='#333'; c.fillRect(lx-40, 520+lb, 45, 30);
+  dets.push(box(lbody, lx-40+22, 535+lb, 'loader', lpose));
+  return dets;
+}
+function drawMachine(c,b,col){ c.fillStyle=col; c.fillRect(b.x1,b.y1,b.x2-b.x1,b.y2-b.y1); c.fillStyle='#222'; c.fillRect(b.x1+8,b.y2-18,b.x2-b.x1-16,14); }
+function box(body, bx, by, machine, pose){
+  return {x1:Math.min(body.x1,bx-30), y1:Math.min(body.y1,by-25), x2:Math.max(body.x2,bx+30), y2:Math.max(body.y2,by+25), score:.9, machine, pose};
+}
+
+/* =====================================================================
+   Main loop
+   ===================================================================== */
+let curW = 1280, curH = 720;
+async function tick(){
+  requestAnimationFrame(tick);
+  const src = frameSource(); sizeCanvases();
+  if (!src){ drawTimeline(); return; }
+  if (sourceMode === 'sim'){ if (!busy){ busy = true; const d = simStep(); await process(d, src); busy = false; } }
+  else if (!busy && video.readyState >= 2){       // skip frames the camera has not delivered yet (avoids black frames)
+    busy = true;
+    try {
+      let dets = [];
+      if (session) dets = await detect(src);
+      await process(dets, src);
+    } catch(e){ console.error(e); }
+    busy = false;
+  }
+  drawView(src);
+}
+async function process(dets, src){
+  curW = src.w; curH = src.h;
+  work.width = 320; work.height = Math.round(320 * src.h / src.w);
+  wctx.drawImage(src.el, 0, 0, work.width, work.height);
+  const now = performance.now()/1000;
+  updateFrameMotion(now);
+  updateTracks(dets, now, src.w, src.h);
+  lastDets = dets;
+  fpsT.push(now); while (fpsT.length && now - fpsT[0] > 1) fpsT.shift(); $('fps').textContent = fpsT.length + ' fps';
+  if (running){ sessElapsed = now - sessStart; }
+  updatePanel(now);
+  if (sourceMode === 'sim') drawView(src);
+}
+function sizeCanvases(){
+  const r = view.getBoundingClientRect(), dpr = Math.min(2, window.devicePixelRatio||1);
+  if (view.width !== Math.round(r.width*dpr)){ view.width = Math.round(r.width*dpr); view.height = Math.round(r.height*dpr); }
+  const r2 = tl.getBoundingClientRect();
+  if (tl.width !== Math.round(r2.width*dpr)){ tl.width = Math.round(r2.width*dpr); tl.height = Math.round(r2.height*dpr); }
+}
+
+/* =====================================================================
+   Drawing
+   ===================================================================== */
+function drawView(src){
+  const W = view.width, H = view.height, s = Math.min(W/src.w, H/src.h), ox = (W-src.w*s)/2, oy = (H-src.h*s)/2;
+  vctx.fillStyle = '#000'; vctx.fillRect(0,0,W,H);
+  vctx.drawImage(src.el, ox, oy, src.w*s, src.h*s);
+  const fs = Math.max(14, Math.round(H/32));
+  vctx.font = `700 ${fs}px -apple-system, Segoe UI, Roboto, sans-serif`; vctx.textBaseline = 'top';
+  for (const t of alive()){
+    if (performance.now()/1000 - t.lastSeen > 0.6) continue;
+    const b = t.box, x = ox+b.x1*s, y = oy+b.y1*s, w = (b.x2-b.x1)*s, h = (b.y2-b.y1)*s, col = ACT_COLOR[t.activity] || '#fff';
+    vctx.lineWidth = Math.max(3, fs/5); vctx.strokeStyle = col; vctx.strokeRect(x,y,w,h);
+    const label = `EQ${String(t.id).padStart(2,'0')} · ${t.activity} · ${fmtKg(t.co2)}`;
+    const tw = vctx.measureText(label).width + 14, ly = y - fs - 10 < 0 ? y + 2 : y - fs - 10;
+    vctx.fillStyle = col; vctx.fillRect(x, ly, tw, fs + 8);
+    vctx.fillStyle = '#111'; vctx.fillText(label, x+7, ly+4);
+    if (debug){ vctx.fillStyle = '#fff'; vctx.font = `${Math.round(fs*0.7)}px monospace`;
+      vctx.fillText(`${t.pose} | ${t.dbg}`, x+4, y+h+4); vctx.font = `700 ${fs}px -apple-system, Segoe UI, Roboto, sans-serif`; }
+  }
+}
+function fmtKg(k){ return k < 1 ? `${Math.round(k*1000)} g` : `${k.toFixed(2)} kg`; }
+function drawTimeline(){
+  const W = tl.width, H = tl.height; tctx.fillStyle = '#12233a'; tctx.fillRect(0,0,W,H);
+  const rows = tracks.filter(t => t.segs.length).sort((a,b)=>a.id-b.id).slice(0,4); if (!rows.length){
+    tctx.fillStyle = '#8fa3bb'; tctx.font = `${Math.round(H/7)}px -apple-system, sans-serif`;
+    tctx.fillText('Activity timelines appear here when a session runs.', 16, H/2); return; }
+  const span = Math.max(30, sessElapsed), lw = W*0.12, rh = (H-16)/rows.length;
+  tctx.font = `700 ${Math.round(Math.min(rh*0.45, H/6))}px -apple-system, sans-serif`; tctx.textBaseline = 'middle';
+  rows.forEach((t,i) => {
+    const y = 8 + i*rh; tctx.fillStyle = '#e8eef6'; tctx.fillText(`EQ${String(t.id).padStart(2,'0')}`, 12, y+rh/2);
+    for (const sg of t.segs){ tctx.fillStyle = ACT_COLOR[sg.act]; const x0 = lw + (W-lw-12)*sg.t0/span, x1 = lw + (W-lw-12)*sg.t1/span;
+      tctx.fillRect(x0, y+rh*0.15, Math.max(1,x1-x0), rh*0.7); }
+  });
+  const px = lw + (W-lw-12)*sessElapsed/span; tctx.fillStyle = '#ffd43b'; tctx.fillRect(px-1, 4, 2, H-8);
+}
+function updatePanel(now){
+  const tot = tracks.reduce((s,t)=>s+t.co2, 0);
+  $('totCO2').textContent = tot.toFixed(2);
+  const vis = alive().filter(t => now - t.lastSeen < 1);
+  $('rateNow').textContent = vis.reduce((s,t)=>s+rateKgH(t),0).toFixed(1);
+  $('nMach').textContent = vis.length;
+  $('cards').innerHTML = vis.sort((a,b)=>a.id-b.id).map(t => `
+    <div class="card" style="border-left-color:${ACT_COLOR[t.activity]}">
+      <div class="top"><span class="id">EQ${String(t.id).padStart(2,'0')}</span><span class="mach">${CFG.machineName[t.machine]}</span></div>
+      <div class="act" style="color:${ACT_COLOR[t.activity]}">${t.activity}</div>
+      <div class="nums"><span>${fmtKg(t.co2)} so far</span><span>${rateKgH(t).toFixed(1)} kg/h now</span></div>
+    </div>`).join('');
+  const m = Math.floor(sessElapsed/60), s = Math.floor(sessElapsed%60);
+  $('clock').textContent = `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+  drawTimeline();
+}
+
+/* =====================================================================
+   Session control + summary
+   ===================================================================== */
+$('btnStart').onclick = () => running ? stopSession() : startSession();
+document.addEventListener('keydown', e => { if (e.code === 'Space'){ e.preventDefault(); $('btnStart').click(); } });
+async function startSession(){
+  resetTracks(); running = true; sessStart = performance.now()/1000; sessElapsed = 0;
+  $('btnStart').textContent = 'Stop'; $('btnStart').classList.add('stop'); $('liveDot').classList.add('on');
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch(e){}
+}
+function stopSession(){
+  running = false; tracks.forEach(closeSeg);
+  $('btnStart').textContent = 'Start'; $('btnStart').classList.remove('stop'); $('liveDot').classList.remove('on');
+  showSummary();
+}
+function showSummary(){
+  const rows = tracks.filter(t => Object.values(t.actTime).reduce((a,b)=>a+b,0) >= 1.0).sort((a,b)=>a.id-b.id);   // hide flickers shorter than 1 s
+  const tot = rows.reduce((s,t)=>s+t.co2,0);
+  $('sumTotal').textContent = tot.toFixed(2);
+  $('sumMeta').textContent = `Session length ${Math.round(sessElapsed)} s · ${rows.length} machine(s) · real-machine equivalent`;
+  const used = new Set();
+  $('sumRows').innerHTML = rows.map(t => {
+    const T = Object.values(t.actTime).reduce((a,b)=>a+b,0) || 1;
+    const bars = Object.entries(t.actTime).map(([a,v]) => { used.add(a); return `<div title="${a}" style="width:${100*v/T}%;background:${ACT_COLOR[a]}"></div>`; }).join('');
+    const idle = Math.round(100*(t.actTime['Idle']||0)/T);
+    return `<div class="srow"><div><b>EQ${String(t.id).padStart(2,'0')}</b> <span class="note">${CFG.machineName[t.machine]} · idle ${idle}%</span></div>
+      <div class="bar">${bars}</div><div style="text-align:right;font-weight:700">${fmtKg(t.co2)}</div></div>`;
+  }).join('') || '<div class="note">No machines were tracked in this session.</div>';
+  $('sumLegend').innerHTML = [...used].map(a => `<span><i style="background:${ACT_COLOR[a]}"></i>${a}</span>`).join('');
+  $('summary').style.display = 'flex';
+}
+$('btnNew').onclick = () => { $('summary').style.display = 'none'; resetTracks(); sessElapsed = 0; updatePanel(performance.now()/1000); };
+
+/* Settings */
+$('btnGear').onclick = () => { const s = $('settings'); s.style.display = s.style.display === 'block' ? 'none' : 'block'; };
+document.querySelectorAll('#settings input[data-k]').forEach(inp => {
+  inp.value = CFG[inp.dataset.k];
+  inp.onchange = () => { const v = parseFloat(inp.value); if (!isNaN(v)) CFG[inp.dataset.k] = v; };
+});
+$('dbg').onchange = e => debug = e.target.checked;
+
+/* Boot */
+if (PRESETS[MODEL_SET]) Object.assign(CFG, PRESETS[MODEL_SET]);
+loadModelFromUrl();
+setSource('camera').then(() => { if (sourceMode === 'none') { $('source').value = 'sim'; setSource('sim'); } });
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
