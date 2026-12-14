@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>EcoSight-AI · Live Demo (v11)</title>
-<!-- Version 11, 11 Dec 2026: truck stays Travelling/Dumping (no Idle flicker), Idle after 2.3 s, seek bar for video files. Version 10 is kept as index_v10.html.
+<title>EcoSight-AI · Live Demo (v12)</title>
+<!-- Version 12, 14 Dec 2026: rotate camera button (⟳) for the iPad used as an extended display; turns sideways feeds upright automatically. Version 11 is kept as index_v11.html.
+     Version 11, 11 Dec 2026: truck stays Travelling/Dumping (no Idle flicker), Idle after 2.3 s, seek bar for video files. Version 10 is kept as index_v10.html.
      Version 10, 11 Dec 2026: loader shows Travelling empty as soon as it leaves the truck. Version 9 is kept as index_v9.html.
      Version 9, 11 Dec 2026: loader work cycle, 3 s Idle for excavator and loader, shake-proof motion. Version 8 is kept as index_v8.html -->
 <!-- ONNX Runtime Web (WebGPU + WASM). For fully offline use, download the dist folder and point these paths to it. -->
@@ -89,6 +90,7 @@
       <option value="file">Video file</option>
       <option value="sim">Simulation</option>
     </select>
+    <button id="btnRot" title="Rotate camera 90°">⟳ 0°</button>
     <button id="btnVideo">Open video</button>
     <button id="btnModel">Load model</button>
     <button id="btnGear">⚙</button>
@@ -349,9 +351,41 @@ $('source').onchange = e => setSource(e.target.value);
 $('btnVideo').onclick = () => { $('source').value = 'file'; setSource('file'); };
 function setMsg(t){ $('msg').textContent = t; $('msg').style.display = t ? 'flex' : 'none'; }
 
+/* Camera rotation (v12). On an iPad used as an extended display, Safari delivers the camera
+   sideways. Auto: a portrait camera feed is turned 90° so it is landscape again. The ⟳ button
+   turns it a further 90° each press (choice kept on this device). Video files are never rotated. */
+const rotCanvas = document.createElement('canvas'); const rctx = rotCanvas.getContext('2d');
+let camRot = 0, camRotManual = false;
+try { const v = localStorage.getItem('ecosightCamRot'); if (v !== null){ camRot = +v || 0; camRotManual = true; } } catch(e){}
+function showRot(){ $('btnRot').textContent = '⟳ ' + camRot + '°'; }
+$('btnRot').onclick = () => {
+  camRot = (camRot + 90) % 360; camRotManual = true;
+  try { localStorage.setItem('ecosightCamRot', String(camRot)); } catch(e){}
+  showRot(); afterJump();
+};
+$('btnRot').ondblclick = () => {                 // double-tap: back to automatic
+  camRotManual = false; try { localStorage.removeItem('ecosightCamRot'); } catch(e){}
+  afterJump();
+};
+showRot();
 function frameSource(){
   if (sourceMode === 'sim') return {el: simCanvas, w: simCanvas.width, h: simCanvas.height};
-  if (sourceMode === 'video' && video.videoWidth) return {el: video, w: video.videoWidth, h: video.videoHeight};
+  if (sourceMode === 'video' && video.videoWidth){
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!video.srcObject) return {el: video, w: vw, h: vh};          // video file: as recorded
+    if (!camRotManual){
+      const r = vh > vw ? 90 : 0;
+      if (r !== camRot){ camRot = r; showRot(); afterJump(); }
+    }
+    if (camRot === 0) return {el: video, w: vw, h: vh};
+    const side = camRot === 90 || camRot === 270, W = side ? vh : vw, H = side ? vw : vh;
+    if (rotCanvas.width !== W || rotCanvas.height !== H){ rotCanvas.width = W; rotCanvas.height = H; }
+    rctx.setTransform(1,0,0,1,0,0);
+    rctx.translate(W/2, H/2); rctx.rotate(camRot * Math.PI/180);
+    rctx.drawImage(video, -vw/2, -vh/2, vw, vh);
+    rctx.setTransform(1,0,0,1,0,0);
+    return {el: rotCanvas, w: W, h: H};
+  }
   return null;
 }
 
